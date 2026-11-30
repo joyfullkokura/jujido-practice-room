@@ -140,7 +140,8 @@ declare
   v_id bigint;
   v_lim int;
 begin
-  select parking_limit into v_lim from shop_settings where id = 1;
+  -- この関数の戻り値にも id 列があるため、表の列は必ず別名で修飾する（修飾しないと 42702 "id is ambiguous"）
+  select ss.parking_limit into v_lim from shop_settings ss where ss.id = 1;
   v_lim := coalesce(v_lim, 9);
   d := p_from + ((p_weekday - extract(dow from p_from)::int + 7) % 7);
   while d <= p_to loop
