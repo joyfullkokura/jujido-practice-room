@@ -197,7 +197,13 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
               {ends.map(opt)}
             </select>
           </Field>
-          {isNew && (
+          {isNew && d.category === "lesson" && (
+            <p data-testid="lesson-repeat-note" className="col-span-2 self-end pb-2 text-xs text-neutral-600 md:col-span-2">
+              通常レッスンの繰り返しは、ここでは選べません。定期レッスンは「定期レッスン」タブから登録してください（1年分の仮押さえ・月謝・会場費・駐車場も一緒に設定できます）。
+              一般貸出・社内利用・イベントなどの繰り返しは、区分を変えると選べます。
+            </p>
+          )}
+          {isNew && d.category !== "lesson" && (
             <>
               <Field label="繰り返し">
                 <select aria-label="繰り返し" value={repeat} onChange={(e) => { setPlan(null); setRepeat(Number(e.target.value) as 0 | 7 | 14); }} className={inputCls}>
@@ -217,6 +223,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
           <Field label="予約区分" className="col-span-2">
             <select value={d.category} className={inputCls} onChange={(e) => {
               const c = e.target.value as Category;
+              if (c === "lesson") setRepeat(0);
               set(paymentTouched ? { category: c } : { category: c, payment: defaultPayment(c) });
             }}>
               {CATEGORY_KEYS.map((k) => <option key={k} value={k}>{CATEGORIES[k].label}</option>)}

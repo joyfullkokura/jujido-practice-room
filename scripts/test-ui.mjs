@@ -377,6 +377,15 @@ async function trackPoint(page, room, time) {
   console.log("--- 管理画面：定期レッスン");
   await openNew(3, "19:00");
   await dlg.getByLabel("利用者名・団体名（必須）").fill("生徒 7");
+  check("区分が通常レッスンのときは繰り返しを選べず、「定期レッスン」タブへの案内が出る",
+    await dlg.getByLabel("繰り返し", { exact: true }).count() === 0 && ((await dlg.getByTestId("lesson-repeat-note").textContent()) ?? "").includes("「定期レッスン」タブから登録してください"));
+  await dlg.getByLabel("予約区分").selectOption("internal");
+  check("社内利用など、レッスン以外では繰り返しを選べる（案内は消える）",
+    await dlg.getByLabel("繰り返し", { exact: true }).count() === 1 && await dlg.getByTestId("lesson-repeat-note").count() === 0);
+  await dlg.getByLabel("繰り返し", { exact: true }).selectOption("7");
+  await dlg.getByLabel("予約区分").selectOption("lesson");
+  check("区分を通常レッスンに戻すと、選んでいた繰り返しは外れる", await dlg.getByLabel("繰り返し", { exact: true }).count() === 0 && await dlg.getByRole("button", { name: "登録する日を確認" }).count() === 0);
+  await dlg.getByLabel("予約区分").selectOption("event");
   await dlg.getByLabel("繰り返し", { exact: true }).selectOption("7");
   await dlg.getByLabel("繰り返しの終了日").fill("2026-12-18");
   await dlg.getByRole("button", { name: "登録する日を確認" }).click();
