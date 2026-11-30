@@ -1,12 +1,13 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
-import { addDays, fmtDate, nowJST, toISO } from "@/lib/date";
+import { addDays, fmtDate, fromISO, nowJST, toISO } from "@/lib/date";
 import { fmtLen, fmtMin } from "@/lib/types";
 import { CATEGORIES, CATEGORY_KEYS, PAYMENTS, PAYMENT_KEYS, STATUSES, STATUS_KEYS, defaultPayment, isActive, type Category, type Payment, type Status } from "@/lib/booking";
 import { describe, explain, fetchHallExtras, fmtStamp, quotePrice, sourceLabel, yen, type HallExtra, type Quote, type ReservationRow, type RoomRow } from "@/lib/admin";
 import BottomSheet from "@/components/BottomSheet";
 import TeacherSelect from "@/components/admin/TeacherSelect";
+import type { MoveTarget } from "@/components/admin/MoveSessionSheet";
 import { Badge, Button, Field, Notice, inputCls } from "@/components/ui";
 
 /** フォームの中身（新規・編集共通） */
@@ -16,6 +17,8 @@ export type Draft = {
   contact: string; staff: string; note: string; payment: Payment; status: Status;
   extras: string[]; discount: number; price_override: number | null;
   source?: string | null; created_at?: string; series_id?: string | null; lesson_id?: number | null;
+  /** 臨時変更した回の元の日時・部屋 */
+  moved_from?: string | null; moved_from_room?: number | null;
 };
 
 export function newDraft(p: { date: string; room_id: number; start: number; end: number; staff: string } & Partial<Draft>): Draft {
@@ -28,13 +31,14 @@ export function draftOf(r: ReservationRow): Draft {
   return { id: r.id, date: d.date, room_id: r.room_id, start: d.start, end: d.end, category: r.category, name: r.name,
     school: r.school ?? "", teacher: r.teacher ?? "", course: r.course ?? "", people: r.people, contact: r.contact ?? "",
     staff: r.staff ?? "", note: r.note ?? "", payment: r.payment, status: r.status, extras: r.extras ?? [], discount: r.discount,
-    price_override: r.price_override, source: r.source, created_at: r.created_at, series_id: r.series_id, lesson_id: r.lesson_id };
+    price_override: r.price_override, source: r.source, created_at: r.created_at, series_id: r.series_id, lesson_id: r.lesson_id,
+    moved_from: r.moved_from, moved_from_room: r.moved_from_room };
 }
 
 type SeriesRow = { day: string; ok: boolean; reason: string | null; id: number | null };
 const opt = (m: number) => <option key={m} value={m}>{fmtMin(m)}</option>;
 
-export default function BookingEditor({ initial, rooms, others, hoursOf, closedOf, range, onClose, onSaved }: {
+export default function BookingEditor({ initial, rooms, others, hoursOf, closedOf, range, onClose, onSaved, onMove }: {
   initial: Draft; rooms: RoomRow[];
   /** 同じ日のほかの予約（重なりの事前チェック用） */
   others: ReservationRow[];
@@ -42,6 +46,8 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
   closedOf: (roomId: number, date: string) => { start: number; end: number; label?: string }[];
   range: { open: number; close: number };
   onClose: () => void; onSaved: (date: string) => void;
+  /** 定期レッスンの1回を臨時変更する（日時・部屋を変える）画面を開く */
+  onMove?: (t: MoveTarget) => void;
 }) {
   const [d, setD] = useState<Draft>(initial);
   const [paymentTouched, setPaymentTouched] = useState(!!initial.id);
@@ -231,7 +237,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
           </Field>
           <Field label="予約状況">
             <select value={d.status} onChange={(e) => set({ status: e.target.value as Status })} className={inputCls}>
-              {STATUS_KEYS.map((k) => <option key={k} value={k}>{STATUSES[k]}</option>)}
+              {STATUS_KEYS.filter((k) => k !== "released" || d.lesson_id || d.status === "released").map((k) => <option key={k} value={k}>{STATUSES[k]}</option>)}
             </select>
           </Field>
           <Field label="支払状況">
@@ -279,7 +285,21 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
           </Field>
         </section>
 
-        {d.lesson_id && <Notice tone="info">定期レッスンの1回です。月謝・会場費・駐車場は「定期レッスン」タブで設定します。</Notice>}
+        {d.lesson_id && (
+          <div className="space-y-2">
+            <Notice tone="info">定期レッスンの1回です。月謝・会場費・駐車場は「定期レッスン」タブで設定します。</Notice>
+            {d.id && onMove && (
+              <div className="flex flex-wrap items-center gap-2" data-testid="lesson-move">
+                {d.moved_from && <Badge>臨時変更（元：{(() => { const m = fromISO(d.moved_from); return `${fmtDate(m.date)} ${fmtMin(m.min)}`; })()}）</Badge>}
+                <Button onClick={() => onMove({
+                  id: d.id!, student: d.name, date: d.date, start: d.start, end: d.end, room_id: d.room_id,
+                  moved_from: d.moved_from ? (() => { const m = fromISO(d.moved_from!); return { date: m.date, start: m.min, room_id: d.moved_from_room ?? d.room_id }; })() : null })}>
+                  この1回を臨時変更…
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
 
         <PriceBox quote={quote} category={d.category} discount={d.discount} override={d.price_override} />
 

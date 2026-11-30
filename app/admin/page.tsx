@@ -9,6 +9,7 @@ import ListTab from "@/components/admin/ListTab";
 import SearchTab, { type SearchPick } from "@/components/admin/SearchTab";
 import SettingsTab from "@/components/admin/SettingsTab";
 import LessonsTab, { type SkippedHold } from "@/components/admin/LessonsTab";
+import { useLessonAttention } from "@/lib/useLessonAttention";
 import { PW_CHANGED_KEY } from "@/components/admin/AccountTab";
 import SalesTab from "@/components/admin/SalesTab";
 import DashboardTab from "@/components/admin/DashboardTab";
@@ -63,9 +64,15 @@ function AdminShell({ email }: { email: string }) {
   const [pick, setPick] = useState<SearchPick | null>(null);
   // 仮押さえを1年先まで延ばす（足りない分だけ。延ばせなかった日は定期レッスンの画面で知らせる）
   const [skipped, setSkipped] = useState<SkippedHold[]>([]);
+  const [extended, setExtended] = useState(false);
   useEffect(() => {
-    supabase.rpc("extend_lesson_holds").then(({ data, error }) => { if (!error) setSkipped(((data as SkippedHold[]) ?? []).filter((x) => x.reason)); });
+    supabase.rpc("extend_lesson_holds").then(({ data, error }) => {
+      if (!error) setSkipped(((data as SkippedHold[]) ?? []).filter((x) => x.reason));
+      setExtended(true);
+    });
   }, []);
+  // 「チェックの外し忘れ」（延長のあとで読む）
+  const { items: attention, reload: reloadAttention } = useLessonAttention(extended);
   const reloadRooms = useCallback(async () => {
     const { data } = await fetchAllRooms();
     setRooms(data ?? []);
@@ -99,13 +106,14 @@ function AdminShell({ email }: { email: string }) {
               className={`-mb-px h-11 shrink-0 border-b-2 px-3 text-sm ${
                 tab === t.key ? "border-accent font-semibold text-neutral-900" : "border-transparent text-neutral-600"}`}>
               {t.label}
+              {t.key === "lessons" && attention.length > 0 && <i aria-hidden className="ml-1.5 inline-block size-2 rounded-xs bg-red-600 align-middle" />}
             </button>
           ))}
         </nav>
       </header>
       <main className="mx-auto max-w-6xl pb-24 md:px-8">
         {tab === "day" && <DayTab rooms={rooms} staff={email.split("@")[0]} pick={pick} onPickUsed={() => setPick(null)} />}
-        {tab === "lessons" && <LessonsTab rooms={rooms} skipped={skipped} />}
+        {tab === "lessons" && <LessonsTab rooms={rooms} skipped={skipped} attention={attention} onChanged={reloadAttention} />}
         {tab === "sales" && <SalesTab rooms={rooms} />}
         {tab === "dashboard" && <DashboardTab rooms={rooms} />}
         {tab === "report" && <ReportTab rooms={rooms} />}

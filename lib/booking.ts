@@ -18,11 +18,13 @@ export const STATUSES = {
   confirmed: "確定",
   used: "利用済み",
   cancelled: "キャンセル",
+  /** 定期レッスンを行わない日（月末の確定で✅を外した日）。行は残り、一般貸出に開放される */
+  released: "開放",
 } as const;
 export type Status = keyof typeof STATUSES;
 export const STATUS_KEYS = Object.keys(STATUSES) as Status[];
 /** 予約表に出す（時間を占める）状態 */
-export const isActive = (r: { status: Status; deleted_at?: string | null }) => r.status !== "cancelled" && !r.deleted_at;
+export const isActive = (r: { status: Status; deleted_at?: string | null }) => r.status !== "cancelled" && r.status !== "released" && !r.deleted_at;
 
 export const PAYMENTS = { unpaid: "未払い", paid: "支払済み", free: "無料" } as const;
 export type Payment = keyof typeof PAYMENTS;

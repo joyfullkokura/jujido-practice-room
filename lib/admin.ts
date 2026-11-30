@@ -15,9 +15,11 @@ export type ReservationRow = {
   series_id: string | null;
   /** 定期レッスンの1回（migration 012） */
   lesson_id: number | null; parking: number;
+  /** 臨時変更した回の元の日時・部屋（migration 013） */
+  moved_from: string | null; moved_from_room: number | null;
 };
 export const RESERVATION_COLS =
-  "id, room_id, start_at, end_at, name, school, source, status, created_at, cancelled_at, category, teacher, course, people, contact, staff, note, payment, extras, discount, price_override, deleted_at, price_base, price_extras, price_net, price_tax, price_total, series_id, lesson_id, parking";
+  "id, room_id, start_at, end_at, name, school, source, status, created_at, cancelled_at, category, teacher, course, people, contact, staff, note, payment, extras, discount, price_override, deleted_at, price_base, price_extras, price_net, price_tax, price_total, series_id, lesson_id, parking, moved_from, moved_from_room";
 export type RoomRow = {
   id: number; name: string; color: string; capacity: number | null;
   description: string | null; sort_order: number; is_public: boolean;
@@ -42,6 +44,20 @@ export async function fetchReservations(from: string, to: string): Promise<{ dat
 export async function fetchAllRooms() {
   return supabase.from("rooms").select(ROOM_COLS)
     .order("sort_order").order("id").returns<RoomRow[]>();
+}
+
+/** 定期レッスンの回（lesson_id のある予約）。月末の確定・臨時変更の画面で使う。開放した回も含む（削除したものは除く） */
+export async function fetchLessonSessions(from: string, to: string) {
+  const all: ReservationRow[] = [];
+  for (let i = 0; ; i += 1000) {
+    const { data, error } = await supabase.from("reservations").select(RESERVATION_COLS)
+      .not("lesson_id", "is", null).is("deleted_at", null)
+      .gte("start_at", toISO(from, 0)).lt("start_at", toISO(addDays(to, 1), 0))
+      .order("start_at").order("id").range(i, i + 999).returns<ReservationRow[]>();
+    if (error) return { data: null, error };
+    all.push(...(data ?? []));
+    if (!data || data.length < 1000) return { data: all, error: null };
+  }
 }
 
 /** 講師マスタ（migration 012） */

@@ -784,6 +784,135 @@ if (!has004) {
       check("駐車場の上限は50台まで (23514)", r.error?.code === "23514", desc(r));
       r = await sb.from("shop_settings").select("parking_limit");
       check("一般の人は駐車場の設定を読めない", denied(r), desc(r));
+
+      // ───────── 月末の確定・開放・臨時変更（migration 013） ─────────
+      const probe = await a.rpc("confirm_lesson_months", { p_month: "2099-01-01", p_items: [] });
+      if (probe.error?.code === "PGRST202") {
+        console.log("\n⚠ migration 013 が未実行のため、月末の確定・臨時変更のテストはスキップ");
+      } else {
+        console.log("--- 月末の確定・開放・臨時変更（migration 013）");
+        const jd = (iso) => new Date(Date.parse(iso) + 9 * 3600e3).toISOString().slice(0, 10);
+        const hmOf = (iso) => new Date(Date.parse(iso) + 9 * 3600e3).toISOString().slice(11, 16);
+        const confirmM = (month, items) => a.rpc("confirm_lesson_months", { p_month: `${month}-01`, p_items: items });
+        const rowsOf = async (lessonId) => ((await a.from("reservations").select("id, status, start_at, end_at, room_id, moved_from, moved_from_room")
+          .eq("lesson_id", lessonId).is("deleted_at", null).order("start_at")).data ?? []).map((x) => ({ ...x, day: jd(x.start_at) }));
+
+        // 権限
+        for (const [fn, args] of [["confirm_lesson_months", { p_month: "2099-01-01", p_items: [] }],
+                                  ["move_lesson_session", { p_reservation: 1, p_start: at("09:00"), p_end: at("10:00"), p_room: ROOM }],
+                                  ["unmove_lesson_session", { p_reservation: 1 }]]) {
+          r = await sb.rpc(fn, args);
+          check(`一般の人は ${fn} を使えない`, !!r.error, desc(r));
+        }
+        const { c: u7 } = await login(env.TEST_USER_EMAIL, env.TEST_USER_PASSWORD);
+        if ((await u7.rpc("is_admin")).data === false) {
+          for (const [fn, args] of [["confirm_lesson_months", { p_month: "2099-01-01", p_items: [] }],
+                                    ["move_lesson_session", { p_reservation: 1, p_start: at("09:00"), p_end: at("10:00"), p_room: ROOM }],
+                                    ["unmove_lesson_session", { p_reservation: 1 }]]) {
+            r = await u7.rpc(fn, args);
+            check(`管理者でないユーザーは ${fn} を使えない（管理者だけが使えます）`, !!r.error && /管理者だけ/.test(r.error.message), desc(r));
+          }
+        }
+        await u7.auth.signOut();
+        r = await a.rpc("confirm_lesson_months", { p_month: "2099-05-15", p_items: [] });
+        check("月の1日以外を指定した確定は拒否", r.error?.code === "P0001", desc(r));
+
+        // 定期レッスン Y（部屋 ROOM・14:00〜15:00・約5週）を作り、いちばん回の多い月で確定する
+        r = await mk({ course: "__T_Y__", start_time: "14:00", end_time: "15:00", parking: 0 }, false, 35);
+        const lessonY = (await a.from("lessons").select("id").eq("course", "__T_Y__")).data?.[0]?.id;
+        let ys = await rowsOf(lessonY);
+        const byMonth = ys.reduce((m, x) => ((m[x.day.slice(0, 7)] = [...(m[x.day.slice(0, 7)] ?? []), x]), m), {});
+        const M = Object.keys(byMonth).sort((p, q) => byMonth[q].length - byMonth[p].length)[0];
+        const inM = byMonth[M] ?? [];
+        check("定期の仮押さえは最初「仮予約」", ys.length >= 5 && ys.every((x) => x.status === "tentative"), `${ys.length}件`);
+        check("確定の対象にできる月に3回以上ある", inM.length >= 3, `${M}: ${inM.length}回`);
+        const [d0, d1d, d2, d3] = inM.map((x) => x.day);
+
+        r = await confirmM(M, [{ lesson: lessonY, days: [d0, d1d] }]);
+        const res0 = r.data?.[0];
+        check(`✓の2日を確定・残り${inM.length - 2}日を開放（確定2・開放${inM.length - 2}）`, !r.error && res0?.confirmed === 2 && res0?.released === inM.length - 2 && res0?.failures?.length === 0, desc(r));
+        ys = await rowsOf(lessonY);
+        const st = (d) => ys.find((x) => x.day === d)?.status;
+        check("✓の日は「確定」、外した日は「開放」、ほかの月は仮予約のまま", st(d0) === "confirmed" && st(d1d) === "confirmed" && st(d2) === "released"
+          && ys.filter((x) => !x.day.startsWith(M)).every((x) => x.status === "tentative"), ys.map((x) => `${x.day.slice(5)}:${x.status[0]}`).join(" "));
+        const au2 = (await a.from("audit_log").select("at").eq("table_name", "reservations").eq("action", "update")
+          .in("row_id", ys.filter((x) => x.status !== "tentative").map((x) => String(x.id)))).data ?? [];
+        check("1回の確定の履歴は同じ時刻で記録される（画面で1行にまとまる）", au2.length >= inM.length && new Set(au2.map((x) => x.at)).size === 1, `${au2.length}件 / 時刻${new Set(au2.map((x) => x.at)).size}種類`);
+
+        // 一般の人から見た開放
+        r = await sb.from("booked_slots").select("start_at").eq("room_id", ROOM).eq("start_at", at("14:00", d0));
+        check("確定した日は一般の空き状況に「予約済」として出る", r.data?.length === 1, desc(r));
+        r = await sb.from("booked_slots").select("start_at").eq("room_id", ROOM).eq("start_at", at("14:00", d2));
+        check("開放した日は一般の空き状況から消える（一般貸出に開放）", r.data?.length === 0, desc(r));
+        r = await sb.rpc("create_reservation", { p_room_id: ROOM, p_start_at: at("14:00", d0), p_end_at: at("15:00", d0), p_name: "__TEST__" });
+        check("確定した日の時間は一般の予約を拒否 (23P01)", r.error?.code === "23P01", desc(r));
+        r = await sb.rpc("create_reservation", { p_room_id: ROOM, p_start_at: at("14:00", d2), p_end_at: at("15:00", d2), p_name: "__TEST__" });
+        check("開放した日の時間は一般の予約が入る", !r.error, desc(r));
+        r = await a.rpc("search_free_rooms", { p_date: d3, p_start_min: 14 * 60, p_minutes: 60, p_people: 1, p_keyword: "" });
+        check("空き教室検索：開放した日は空きとして出る", d3 && !r.error && (r.data ?? []).some((x) => x.room_id === ROOM), desc(r));
+        r = await a.rpc("search_free_rooms", { p_date: d0, p_start_min: 14 * 60, p_minutes: 60, p_people: 1, p_keyword: "" });
+        check("空き教室検索：確定した日は空きに出ない", !r.error && !(r.data ?? []).some((x) => x.room_id === ROOM), desc(r));
+
+        // ✓に戻すとき：埋まっている日だけ失敗、ほかは進む
+        r = await confirmM(M, [{ lesson: lessonY, days: [d0, d1d, d2, ...(d3 ? [d3] : [])] }]);
+        const res1 = r.data?.[0];
+        check("開放した日を✓に戻すとき、一般の予約で埋まった日はその日だけ失敗として返る", !r.error && res1?.failures?.length === 1 && res1.failures[0].day === d2 && /埋まって/.test(res1.failures[0].reason), JSON.stringify(res1?.failures));
+        ys = await rowsOf(lessonY);
+        check("失敗した日は開放のまま、埋まっていない日は確定に戻る", ys.find((x) => x.day === d2)?.status === "released" && (!d3 || ys.find((x) => x.day === d3)?.status === "confirmed"));
+
+        // 駐車場：開放した日は台数に数えない
+        const third = rooms[2]?.id;
+        if (OTHER && third) {
+          const pOpts = { course: "__T_P__", room_id: OTHER, start_time: "14:00", end_time: "15:00", parking: pA };
+          r = await mk(pOpts, false, 35);
+          const lessonP = (await a.from("lessons").select("id").eq("course", "__T_P__")).data?.[0]?.id;
+          const psM = (await rowsOf(lessonP)).filter((x) => x.day.startsWith(M));
+          const qOpts = { course: "__T_Q__", room_id: third, start_time: "14:00", end_time: "15:00", parking: 5 };
+          r = await mk(qOpts, true, 35);
+          check(`駐車場：仮押さえのままの定期（${pA}台）と重なると、${pA + 5}台で上限（${lim}台）を超える`, allParking(r), desc(r));
+          await confirmM(M, [{ lesson: lessonP, days: psM.slice(1).map((x) => x.day) }]);
+          r = await mk(qOpts, true, 35);
+          const dayOk = (day) => (r.data ?? []).find((x) => x.day === day)?.ok;
+          check("開放した日は駐車場の台数に数えない：その日だけ登録でき、ほかの日は上限を超える",
+            !r.error && dayOk(psM[0].day) === true && psM.slice(1).every((x) => dayOk(x.day) === false), (r.data ?? []).map((x) => `${x.day.slice(5)}:${x.ok ? "○" : "×"}`).join(" "));
+          r = await confirmM(M, [{ lesson: lessonP, days: psM.map((x) => x.day) }]);
+          check("開放した日を✓に戻せる（ほかに台数を使う定期がなければ）", !r.error && r.data?.[0]?.failures?.length === 0, desc(r));
+        }
+
+        // 臨時変更
+        ys = await rowsOf(lessonY);
+        const row0 = ys.find((x) => x.day === d0), row1 = ys.find((x) => x.day === d1d);
+        const nextDay = (d) => new Date(Date.parse(d + "T00:00:00Z") + 864e5).toISOString().slice(0, 10);
+        const mvArgs = (row, day, s, e, room = ROOM) => ({ p_reservation: row.id, p_start: at(s, day), p_end: at(e, day), p_room: room });
+        r = await a.rpc("move_lesson_session", mvArgs(row0, nextDay(d0), "09:00", "10:00"));
+        check("臨時変更：その1回だけ別の日時に移せる", !r.error, desc(r));
+        const mv0 = (await a.from("reservations").select("status, start_at, moved_from, moved_from_room, room_id").eq("id", row0.id).single()).data;
+        check("移した回は「確定」・元の日時と部屋が記録される", mv0?.status === "confirmed" && jd(mv0.start_at) === nextDay(d0) && hmOf(mv0.start_at) === "09:00"
+          && jd(mv0.moved_from) === d0 && hmOf(mv0.moved_from) === "14:00" && mv0.moved_from_room === ROOM, JSON.stringify(mv0));
+        r = await sb.rpc("create_reservation", { p_room_id: ROOM, p_start_at: at("14:00", d0), p_end_at: at("15:00", d0), p_name: "__TEST__" });
+        check("元の枠は空いて、一般の予約が入る（一般貸出に開放）", !r.error, desc(r));
+        r = await a.rpc("move_lesson_session", mvArgs(row1, nextDay(d0), "09:30", "10:30"));
+        check("移した先がほかの予約と重なる変更は拒否 (23P01)", r.error?.code === "23P01", desc(r));
+        r = await a.rpc("unmove_lesson_session", { p_reservation: row0.id });
+        check("元の枠が埋まっていると、元に戻せない (23P01)", r.error?.code === "23P01", desc(r));
+        r = await confirmM(M, [{ lesson: lessonY, days: [] }]);
+        check("月末の確定は臨時変更した回に触らない（確定のまま）", (await a.from("reservations").select("status").eq("id", row0.id).single()).data?.status === "confirmed", desc(r));
+
+        // 別の回で、移す→元に戻す
+        r = await a.rpc("move_lesson_session", mvArgs(row1, nextDay(d1d), "08:00", "09:00"));
+        r = await a.rpc("unmove_lesson_session", { p_reservation: row1.id });
+        const back = (await a.from("reservations").select("status, start_at, end_at, room_id, moved_from, moved_from_room").eq("id", row1.id).single()).data;
+        check("元に戻す：元の日時・部屋・長さ（1時間）に戻り、臨時変更の記録は消える", !r.error && jd(back?.start_at) === d1d && hmOf(back.start_at) === "14:00" && hmOf(back.end_at) === "15:00"
+          && back.room_id === ROOM && back.moved_from === null, JSON.stringify(back));
+        r = await a.rpc("move_lesson_session", mvArgs(row1, d1d, "15:00", "14:00"));
+        check("終了が開始より前は拒否", r.error?.code === "P0001", desc(r));
+        r = await a.rpc("move_lesson_session", mvArgs(row1, d1d, "15:10", "16:10"));
+        check("15分単位でない時刻は拒否", r.error?.code === "P0001", desc(r));
+        r = await a.rpc("move_lesson_session", { p_reservation: main?.id, p_start: at("09:00", d1d), p_end: at("10:00", d1d), p_room: ROOM });
+        check("定期レッスンの回ではない予約は臨時変更できない", r.error?.code === "P0001" && /定期レッスン/.test(r.error.message), desc(r));
+        r = await a.rpc("unmove_lesson_session", { p_reservation: row1.id });
+        check("臨時変更していない回は「元に戻す」できない", r.error?.code === "P0001", desc(r));
+      }
     }
     r = await a.from("admins").insert({ user_id: "00000000-0000-0000-0000-000000000000" });
     check("管理者でも API から管理者を追加できない（SQL Editor のみ）", !!r.error, desc(r));

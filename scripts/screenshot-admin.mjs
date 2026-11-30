@@ -30,8 +30,8 @@ for (const [name, opts] of [["pc", { viewport: { width: 1366, height: 900 } }], 
   await page.waitForTimeout(500);
   await dlg.getByTestId("price").scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/${name}-5-hall-price.png` });
-  // 定期レッスンの確認
-  await dlg.getByLabel("予約区分").selectOption("lesson");
+  // 繰り返し（レッスン以外。通常レッスンは「定期レッスン」タブから）
+  await dlg.getByLabel("予約区分").selectOption("event");
   await dlg.getByLabel("利用者名・団体名（必須）").fill("生徒 7");
   await dlg.getByLabel("繰り返し", { exact: true }).selectOption("7");
   await dlg.getByLabel("繰り返しの終了日").fill("2026-12-25");
@@ -70,6 +70,15 @@ for (const [name, opts] of [["pc", { viewport: { width: 1366, height: 900 } }], 
   await page.getByRole("banner").getByRole("button", { name: "定期レッスン", exact: true }).click();
   await page.waitForTimeout(600);
   await page.screenshot({ path: `${out}/${name}-15-lessons.png`, fullPage: true });
+  await page.getByRole("button", { name: "月末の確定", exact: true }).click();
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: `${out}/${name}-18-month.png`, fullPage: true });
+  await page.locator('li[data-lesson="1"] li[data-date="2026-12-11"] >> text=臨時変更').click();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${out}/${name}-19-move.png` });
+  await page.keyboard.press("Escape"); await page.waitForTimeout(400);
+  await page.getByRole("button", { name: "一覧", exact: true }).click();
+  await page.waitForTimeout(300);
   await page.getByRole("button", { name: "定期レッスンを登録", exact: true }).click();
   await page.waitForTimeout(400);
   const ld = page.getByRole("dialog");

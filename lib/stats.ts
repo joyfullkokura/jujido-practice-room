@@ -87,7 +87,7 @@ export function monthStats(p: { month: string; rows: Row[]; roomIds: number[]; h
   }
 
   for (const r of p.rows) {
-    if (r.status === "cancelled" || r.deleted_at) continue;
+    if (r.status === "cancelled" || r.status === "released" || r.deleted_at) continue;
     if (r.status === "tentative" && r.lesson_id) continue;
     const s = fromISO(r.start_at);
     if (!s.date.startsWith(p.month)) continue;

@@ -592,7 +592,7 @@ async function trackPoint(page, room, time) {
   const items = page.getByRole("list", { name: "定期レッスン一覧" }).locator("li");
   const text = async (i) => (await items.nth(i).textContent()) ?? "";
 
-  check("定期レッスンが一覧に並ぶ（2件）", await items.count() === 2);
+  check("定期レッスンが一覧に並ぶ（3件）", await items.count() === 3);
   const t0 = await text(0);
   check("曜日・時間・部屋・講師・コース・プラン・月謝・会場費・駐車場が出る",
     ["山本 花", "毎週金曜", "16:00〜17:00", "L-1", "高山先生", "ピアノ初級", "月4回", "月謝 ¥12,000", "会場費 ¥3,000（25%）", "駐車場 2台"].every((x) => t0.includes(x)), t0);
@@ -708,6 +708,117 @@ async function trackPoint(page, room, time) {
   await page.getByRole("button", { name: "保存", exact: true }).click();
   const st = (await req).postDataJSON();
   check("設定を保存できる（余白45分・上限8台）", st.lesson_buffer_min === 45 && st.parking_limit === 8 && st.parking_notice_threshold === 4, JSON.stringify(st));
+  await ctx.close();
+}
+
+// ───────── 管理画面：月末の確定・臨時変更・外し忘れの警告（フェーズ②） ─────────
+// 今日は 2026-11-27。山本 花（金・月4回）は12月が 12/4・12/11・12/25 ＋ 臨時変更の 12/19(土) で4回、
+// 鈴木 次郎（水・月2回）は12月の水曜5回すべてが仮押さえのまま（外し忘れ）
+{
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  const dlg = page.getByRole("dialog");
+  console.log("--- 管理画面：外し忘れの警告");
+  await page.waitForTimeout(600);
+  check("定期レッスンのタブに赤い印が付く", await page.getByRole("banner").getByRole("button", { name: "定期レッスン", exact: true }).locator("i").count() === 1);
+  await page.getByRole("banner").getByRole("button", { name: "定期レッスン", exact: true }).click();
+  await page.waitForTimeout(500);
+  const att = (await page.getByTestId("attention").textContent()) ?? "";
+  check("「チェックの外し忘れがあります」と、定期・月・回数・プランが出る", att.includes("チェックの外し忘れがあります") && att.includes("鈴木 次郎 12月（5回／プラン月2回）"), att.slice(0, 90));
+  check("プランと合っている山本 花は警告に出ない", !att.includes("山本 花"));
+
+  console.log("--- 管理画面：月末の確定（✓の付け外し）");
+  await page.getByRole("button", { name: "月末の確定", exact: true }).click();
+  await page.waitForTimeout(500);
+  check("初期の月は翌月（2026年12月）", await page.getByText("2026年12月").count() === 1);
+  const sum = (await page.getByTestId("month-summary").textContent()) ?? "";
+  check("この月に回がある定期2件・未確定2件・プランと合わない1件", sum.includes("2件中") && sum.includes("未確定 2件") && sum.includes("プランと合わない 1件"), sum);
+  const card = (id) => page.locator(`li[data-lesson="${id}"]`);
+  const chip = (id, d) => card(id).locator(`li[data-date="${d}"] button[aria-pressed]`);
+  check("鈴木 次郎：候補日5件はすべて✓（初期）で、✓5／月2回が赤い警告", (await card(3).getByTestId("count").textContent())?.includes("✓ 5／月2回") === true
+    && await card(3).getByRole("alert").count() === 1 && await card(3).locator('button[aria-pressed="true"]').count() === 5);
+  check("山本 花：✓4／月4回（臨時変更の回も数える）で警告なし", (await card(1).getByTestId("count").textContent())?.includes("✓ 4／月4回") === true && await card(1).getByRole("alert").count() === 0);
+  check("臨時変更した回は押せない印（臨時 10:00〜 L-1）で出る", ((await card(1).locator('li[data-date="2026-12-19"]').textContent()) ?? "").includes("臨時 10:00〜 L-1"));
+
+  for (const d of ["2026-12-09", "2026-12-16", "2026-12-30"]) await chip(3, d).click();
+  check("3日の✓を外すと ✓2／月2回 になり、警告が消える", (await card(3).getByTestId("count").textContent())?.includes("✓ 2／月2回") === true && await card(3).getByRole("alert").count() === 0);
+  check("外した日は「開放」と表示される", ((await chip(3, "2026-12-09").textContent()) ?? "").includes("開放") && (await chip(3, "2026-12-09").getAttribute("aria-pressed")) === "false");
+  check("まとめて確定のボタンが出る（2件）", await page.getByRole("button", { name: "この月をまとめて確定（2件）" }).count() === 1);
+
+  let req = page.waitForRequest((r) => /rpc\/confirm_lesson_months/.test(r.url()));
+  await page.getByRole("button", { name: "この月をまとめて確定（2件）" }).click();
+  const body = (await req).postDataJSON();
+  const byLesson = Object.fromEntries(body.p_items.map((x) => [x.lesson, x.days]));
+  check("確定の依頼：月は 2026-12-01、鈴木は ✓の 12/2・12/23 だけ", body.p_month === "2026-12-01" && byLesson[3]?.join(",") === "2026-12-02,2026-12-23", JSON.stringify(body));
+  check("山本は 12/4・12/11・12/25（臨時変更の回は送らない）", byLesson[1]?.join(",") === "2026-12-04,2026-12-11,2026-12-25", JSON.stringify(byLesson[1]));
+  await page.waitForTimeout(500);
+  check("確定の結果が出る（確定5件）", ((await page.getByTestId("confirm-result").textContent().catch(() => "")) ?? "").includes("確定 5件"));
+
+  console.log("--- 管理画面：プランと合わないまま確定するとき");
+  await chip(3, "2026-12-09").click();
+  let msg = "";
+  page.once("dialog", (d) => { msg = d.message(); d.dismiss(); });
+  let called = false;
+  page.on("request", (r) => { if (/rpc\/confirm_lesson_months/.test(r.url())) called = true; });
+  await card(3).getByRole("button", { name: /を確定する|もう一度確定する/ }).click();
+  await page.waitForTimeout(300);
+  check("確認のダイアログに「✓4回（プラン 月2回）」と出る（モックは確定後も状態が変わらないので、再読み込みで5回に戻り、1日外して4回）", msg.includes("鈴木 次郎：✓ 4回（プラン 月2回）"), msg);
+  check("やめると確定の依頼は送られない", !called);
+
+  console.log("--- 管理画面：臨時変更（この1回だけ）");
+  await card(1).locator('li[data-date="2026-12-11"] >> text=臨時変更').click();
+  await page.waitForTimeout(400);
+  check("臨時変更の画面が開き、元の枠が出る", await dlg.getByText("臨時変更（この1回だけ）").count() === 1 && ((await dlg.textContent()) ?? "").includes("元の枠：12月11日(金) 16:00〜 L-1"));
+  await dlg.locator('input[type="date"]').fill("2026-12-12");
+  await dlg.getByLabel("臨時の開始時刻").selectOption(String(10 * 60));
+  await dlg.getByLabel("臨時の部屋").selectOption("4");
+  req = page.waitForRequest((r) => /rpc\/move_lesson_session/.test(r.url()));
+  await dlg.getByRole("button", { name: "この1回だけ変更する" }).click();
+  const mv = (await req).postDataJSON();
+  check("move_lesson_session に 12/12 10:00〜11:00・M-3 が送られる",
+    mv.p_start === "2026-12-12T10:00:00+09:00" && mv.p_end === "2026-12-12T11:00:00+09:00" && mv.p_room === 4 && typeof mv.p_reservation === "number", JSON.stringify(mv));
+  await page.waitForTimeout(500);
+  await card(1).locator('li[data-date="2026-12-19"] >> text=臨時変更を見る').click();
+  await page.waitForTimeout(400);
+  check("臨時変更した回には「元の曜日・時間に戻す」がある（元：12/18）", await dlg.getByRole("button", { name: "元の曜日・時間に戻す" }).count() === 1 && ((await dlg.textContent()) ?? "").includes("元の枠：12月18日(金) 16:00〜"));
+  page.once("dialog", (d) => d.accept());
+  req = page.waitForRequest((r) => /rpc\/unmove_lesson_session/.test(r.url()));
+  await dlg.getByRole("button", { name: "元の曜日・時間に戻す" }).click();
+  check("戻す操作が送られる", !!(await req).postDataJSON().p_reservation);
+  await page.waitForTimeout(400);
+
+  console.log("--- 管理画面：予約表から臨時変更");
+  await page.getByRole("banner").getByRole("button", { name: "予約表", exact: true }).click();
+  await page.waitForTimeout(600);
+  await page.locator('[data-item="4"]').click();
+  await page.waitForTimeout(400);
+  check("定期レッスンの回を開くと「この1回を臨時変更…」がある", await dlg.getByTestId("lesson-move").count() === 1 && await dlg.getByText("定期レッスン", { exact: true }).count() >= 1);
+  await dlg.getByRole("button", { name: "この1回を臨時変更…" }).click();
+  await page.waitForTimeout(400);
+  check("押すと臨時変更の画面に切り替わる（生徒 12）", await dlg.getByText("臨時変更（この1回だけ）").count() === 1 && await dlg.getByRole("heading", { name: "生徒 12" }).count() === 1);
+  await ctx.close();
+}
+{
+  // スマホ：日付を大きなボタンで付け外しできる
+  const ctx = await browser.newContext({ ...devices["iPhone 13"], defaultBrowserType: undefined, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  console.log("--- 管理画面（スマホ）：月末の確定");
+  await page.getByRole("banner").getByRole("button", { name: "定期レッスン", exact: true }).click();
+  await page.getByRole("button", { name: "月末の確定", exact: true }).click();
+  await page.waitForTimeout(500);
+  const target = page.locator('li[data-lesson="3"] li[data-date="2026-12-09"] button[aria-pressed]');
+  await target.scrollIntoViewIfNeeded();
+  const b = await target.boundingBox();
+  check("日付のボタンは指で押しやすい大きさ（高さ48px以上）", !!b && b.height >= 48, b ? `高さ${Math.round(b.height)}px` : "なし");
+  await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+  await page.waitForTimeout(200);
+  check("タップで✓が外れる（✓4／月2回）", ((await page.locator('li[data-lesson="3"]').getByTestId("count").textContent()) ?? "").includes("✓ 4／月2回"));
+  const over = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+  check("横にはみ出さない", !over);
   await ctx.close();
 }
 

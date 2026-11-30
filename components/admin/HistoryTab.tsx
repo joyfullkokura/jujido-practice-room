@@ -32,7 +32,7 @@ const FIELDS: Record<string, string> = {
   lesson_buffer_min: "前後の余白(分)", parking_limit: "駐車場の上限", parking_notice_threshold: "案内に切り替える台数",
   student_name: "生徒", weekday: "曜日", start_time: "開始時刻", end_time: "終了時刻", plan_count: "プラン", monthly_fee: "月謝",
   venue_rate: "会場費(%)", venue_fee: "会場費", parking: "駐車場", starts_on: "開始日", ends_on: "終了日", auto_extend: "仮押さえを自動で延長",
-  lesson_id: "定期レッスン",
+  lesson_id: "定期レッスン", moved_from: "元の日時", moved_from_room: "元の部屋",
 };
 const MONEY = new Set(["discount", "price_override", "price_total", "sales_target", "base_per_hour", "add_per_person", "hall_per_hour", "price", "monthly_fee", "venue_fee"]);
 // 同じ操作で記録された履歴は1行にまとめるので、1回に多めに読む
@@ -61,7 +61,7 @@ export default function HistoryTab({ rooms }: { rooms: RoomRow[] }) {
 
   const fmt = (k: string, v: unknown): string => {
     if (v == null || v === "") return "—";
-    if (k === "room_id") return rooms.find((r) => r.id === v)?.name ?? `#${v}`;
+    if (k === "room_id" || k === "moved_from_room") return rooms.find((r) => r.id === v)?.name ?? `#${v}`;
     if (k === "category") return CATEGORIES[v as keyof typeof CATEGORIES]?.label ?? String(v);
     if (k === "status") return STATUSES[v as keyof typeof STATUSES] ?? String(v);
     if (k === "payment") return PAYMENTS[v as keyof typeof PAYMENTS] ?? String(v);

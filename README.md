@@ -18,6 +18,7 @@ Next.js 16 (App Router) + Supabase + Tailwind CSS。本番: https://jujido-pract
 11. `supabase/migrations/010_public_people.sql` … 一般の予約で人数を選べるように（create_reservation・public_quote に人数。定員を超える人数は拒否）
 12. `supabase/migrations/011_test_data_cleanup.sql` … テストデータ（__TEST__・2099年）の一括削除と、テストの最後に呼ぶ削除関数（delete_test_data・管理者のみ）
 13. `supabase/migrations/012_lessons.sql` … 講師マスタ・定期レッスン（lessons）・1年分の仮押さえと自動延長・駐車場の上限（前後の余白を含む）・既存の定期予約（series_id）の移行・設定（余白・駐車場）
+14. `supabase/migrations/013_lesson_months.sql` … 予約状況「開放」、月末の実施日の確定（confirm_lesson_months）、臨時変更（move_lesson_session / unmove_lesson_session）
 
 管理者の追加（SQL Editor）: `insert into admins (user_id) select id from auth.users where email = '…' on conflict do nothing;`
 

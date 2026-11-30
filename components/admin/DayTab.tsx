@@ -7,6 +7,7 @@ import { useShopCalendar } from "@/lib/useShopCalendar";
 import { describe, explain, fetchReservations, fetchWindow, type ReservationRow, type RoomRow } from "@/lib/admin";
 import Timeline, { type TLRow } from "@/components/Timeline";
 import BookingEditor, { draftOf, newDraft, type Draft } from "@/components/admin/BookingEditor";
+import MoveSessionSheet, { type MoveTarget } from "@/components/admin/MoveSessionSheet";
 import { Button, Notice, inputCls } from "@/components/ui";
 import type { SearchPick } from "@/components/admin/SearchTab";
 
@@ -22,6 +23,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
   const [error, setError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [editing, setEditing] = useState<Draft | null>(null);
+  const [moving, setMoving] = useState<MoveTarget | null>(null);
   const { hoursOf, closedOf, range: shopRange } = useShopCalendar(date, date, reloadKey);
   // 予約表の時間帯：設定（既定 9:00〜21:00）を基本に、営業時間がそれより広ければ広げる
   const [base, setBase] = useState({ open: 9 * 60, close: 21 * 60 });
@@ -118,9 +120,10 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
 
       {editing && (
         <BookingEditor initial={editing} rooms={rooms} others={rows} hoursOf={hoursOf} closedOf={closedOf} range={range}
-          onClose={() => setEditing(null)}
+          onClose={() => setEditing(null)} onMove={(t) => { setEditing(null); setMoving(t); }}
           onSaved={(d) => { setEditing(null); setDate(d); setReloadKey((k) => k + 1); }} />
       )}
+      {moving && <MoveSessionSheet target={moving} rooms={rooms} onClose={() => setMoving(null)} onDone={() => { setMoving(null); setReloadKey((k) => k + 1); }} />}
     </div>
   );
 }

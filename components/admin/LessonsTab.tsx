@@ -7,6 +7,8 @@ import { emptyFee, setMonthly, setRate, setVenue, teacherShare, type Fee } from 
 import { explain, fetchLessons, yen, type LessonRow, type RoomRow } from "@/lib/admin";
 import BottomSheet from "@/components/BottomSheet";
 import TeacherSelect from "@/components/admin/TeacherSelect";
+import LessonMonthView from "@/components/admin/LessonMonthView";
+import { monthLabel, shift, type Attention } from "@/lib/lessonMonth";
 import { Badge, Button, Field, Notice, SectionTitle, TimeSelect, inputCls } from "@/components/ui";
 
 export type SkippedHold = { lesson: number; day: string; reason: string | null };
@@ -33,7 +35,13 @@ const formOf = (l: LessonRow): Form => ({
 });
 
 /** 定期レッスン：一覧と登録・編集。登録すると1年分が「仮押さえ」になり、一般の予約画面では選べなくなる */
-export default function LessonsTab({ rooms, skipped }: { rooms: RoomRow[]; skipped: SkippedHold[] }) {
+export default function LessonsTab({ rooms, skipped, attention, onChanged }: {
+  rooms: RoomRow[]; skipped: SkippedHold[];
+  /** 「チェックの外し忘れ」の対象（今月・来月） */
+  attention: Attention[]; onChanged: () => void;
+}) {
+  const [mode, setMode] = useState<"list" | "month">("list");
+  const [month, setMonth] = useState(() => shift(nowJST().date.slice(0, 7), 1));
   const [list, setList] = useState<LessonRow[]>([]);
   const [editing, setEditing] = useState<Form | null>(null);
   const [error, setError] = useState("");
@@ -44,6 +52,7 @@ export default function LessonsTab({ rooms, skipped }: { rooms: RoomRow[]; skipp
   }, []);
   useEffect(() => { load(); }, [load]);
   const room = (id: number) => rooms.find((r) => r.id === id)?.name ?? String(id);
+  const reload = () => { load(); onChanged(); };
   const unset = (l: LessonRow) => l.plan_count == null || l.monthly_fee == null;
 
   return (
@@ -51,6 +60,27 @@ export default function LessonsTab({ rooms, skipped }: { rooms: RoomRow[]; skipp
       <SectionTitle right={<Button variant="primary" className="h-9" onClick={() => setEditing(blank(rooms))} disabled={!rooms.length}>定期レッスンを登録</Button>}>
         定期レッスン
       </SectionTitle>
+      <div className="flex" role="group" aria-label="表示の切り替え">
+        {([["list", "一覧"], ["month", "月末の確定"]] as const).map(([k, label], i) => (
+          <button key={k} type="button" aria-pressed={mode === k} onClick={() => setMode(k)}
+            className={`h-11 border border-neutral-300 px-5 text-sm ${i === 0 ? "rounded-l-sm" : "-ml-px rounded-r-sm"} ${mode === k ? "relative z-10 border-accent bg-accent-soft font-semibold text-accent" : "text-neutral-700"}`}>
+            {label}
+            {k === "month" && attention.length > 0 && <i aria-hidden className="ml-1.5 inline-block size-2 rounded-xs bg-red-600 align-middle" />}
+          </button>
+        ))}
+      </div>
+      {attention.length > 0 && (
+        <div className="space-y-2" data-testid="attention">
+          <Notice>
+            チェックの外し忘れがあります：
+            {attention.slice(0, 4).map((a) => `${list.find((l) => l.id === a.lessonId)?.student_name ?? `#${a.lessonId}`} ${monthLabel(a.month)}（${a.count}回／プラン月${a.plan}回）`).join("、")}
+            {attention.length > 4 && ` ほか${attention.length - 4}件`}
+            　行わない日の✓を外して、月末の確定をしてください。
+          </Notice>
+          {mode === "list" && <Button className="h-9" onClick={() => { setMonth(attention[0].month); setMode("month"); }}>月末の確定を開く</Button>}
+        </div>
+      )}
+      {mode === "month" ? <LessonMonthView lessons={list} rooms={rooms} initialMonth={month} key={month} onChanged={reload} /> : <>
       <p className="text-xs text-neutral-500">登録すると、1年分の該当する曜日・時間が「仮押さえ」になり、一般の予約画面では選べなくなります（仮押さえは自動で1年先まで延びます）。</p>
       {error && <Notice>{error}</Notice>}
       {skipped.length > 0 && (
@@ -83,8 +113,10 @@ export default function LessonsTab({ rooms, skipped }: { rooms: RoomRow[]; skipp
         {!list.length && !error && <li className="py-8 text-center text-sm text-neutral-500">定期レッスンはまだありません</li>}
       </ul>
 
+      </>}
+
       {editing && (
-        <LessonSheet form={editing} rooms={rooms} onClose={() => setEditing(null)} onDone={() => { setEditing(null); load(); }} />
+        <LessonSheet form={editing} rooms={rooms} onClose={() => setEditing(null)} onDone={() => { setEditing(null); reload(); }} />
       )}
     </div>
   );
