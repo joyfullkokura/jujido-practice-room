@@ -818,14 +818,14 @@ if (!has004) {
         check("月の1日以外を指定した確定は拒否", r.error?.code === "P0001", desc(r));
 
         // 定期レッスン Y（部屋 ROOM・14:00〜15:00・約5週）を作り、いちばん回の多い月で確定する
-        r = await mk({ course: "__T_Y__", start_time: "14:00", end_time: "15:00", parking: 0 }, false, 35);
+        r = await mk({ course: "__T_Y__", start_time: "14:00", end_time: "15:00", parking: 0 }, false, 42);   // 7回分：どれかの月に必ず4回以上ある
         const lessonY = (await a.from("lessons").select("id").eq("course", "__T_Y__")).data?.[0]?.id;
         let ys = await rowsOf(lessonY);
         const byMonth = ys.reduce((m, x) => ((m[x.day.slice(0, 7)] = [...(m[x.day.slice(0, 7)] ?? []), x]), m), {});
         const M = Object.keys(byMonth).sort((p, q) => byMonth[q].length - byMonth[p].length)[0];
         const inM = byMonth[M] ?? [];
         check("定期の仮押さえは最初「仮予約」", ys.length >= 5 && ys.every((x) => x.status === "tentative"), `${ys.length}件`);
-        check("確定の対象にできる月に3回以上ある", inM.length >= 3, `${M}: ${inM.length}回`);
+        check("確定の対象にできる月に4回以上ある", inM.length >= 4, `${M}: ${inM.length}回`);
         const [d0, d1d, d2, d3] = inM.map((x) => x.day);
 
         r = await confirmM(M, [{ lesson: lessonY, days: [d0, d1d] }]);
@@ -864,14 +864,14 @@ if (!has004) {
         const third = rooms[2]?.id;
         if (OTHER && third) {
           const pOpts = { course: "__T_P__", room_id: OTHER, start_time: "14:00", end_time: "15:00", parking: pA };
-          r = await mk(pOpts, false, 35);
+          r = await mk(pOpts, false, 42);
           const lessonP = (await a.from("lessons").select("id").eq("course", "__T_P__")).data?.[0]?.id;
           const psM = (await rowsOf(lessonP)).filter((x) => x.day.startsWith(M));
           const qOpts = { course: "__T_Q__", room_id: third, start_time: "14:00", end_time: "15:00", parking: 5 };
-          r = await mk(qOpts, true, 35);
+          r = await mk(qOpts, true, 42);
           check(`駐車場：仮押さえのままの定期（${pA}台）と重なると、${pA + 5}台で上限（${lim}台）を超える`, allParking(r), desc(r));
           await confirmM(M, [{ lesson: lessonP, days: psM.slice(1).map((x) => x.day) }]);
-          r = await mk(qOpts, true, 35);
+          r = await mk(qOpts, true, 42);
           const dayOk = (day) => (r.data ?? []).find((x) => x.day === day)?.ok;
           check("開放した日は駐車場の台数に数えない：その日だけ登録でき、ほかの日は上限を超える",
             !r.error && dayOk(psM[0].day) === true && psM.slice(1).every((x) => dayOk(x.day) === false), (r.data ?? []).map((x) => `${x.day.slice(5)}:${x.ok ? "○" : "×"}`).join(" "));
