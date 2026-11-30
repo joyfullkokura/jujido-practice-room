@@ -66,6 +66,30 @@ for (const [name, opts] of [["pc", { viewport: { width: 1366, height: 900 } }], 
     if (sub === "教室") { await page.getByRole("button", { name: "編集" }).nth(4).click(); await page.waitForTimeout(300); }
     await page.screenshot({ path: `${out}/${name}-${file}.png`, fullPage: true });
   }
+  // 定期レッスン：一覧・登録（会場費の連動と1年分の確認）・編集
+  await page.getByRole("banner").getByRole("button", { name: "定期レッスン", exact: true }).click();
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: `${out}/${name}-15-lessons.png`, fullPage: true });
+  await page.getByRole("button", { name: "定期レッスンを登録", exact: true }).click();
+  await page.waitForTimeout(400);
+  const ld = page.getByRole("dialog");
+  await ld.getByLabel("生徒名（必須）").fill("佐藤 一郎");
+  await ld.getByLabel("講師", { exact: true }).selectOption("三吉");
+  await ld.getByLabel("コース").fill("ギター");
+  await ld.getByLabel("曜日", { exact: true }).selectOption("5");
+  await ld.getByLabel("プラン").selectOption("3");
+  await ld.getByLabel("月謝", { exact: true }).fill("18000");
+  await ld.getByLabel("会場費（%）").fill("30");
+  await ld.getByLabel("駐車場").fill("2");
+  await ld.getByRole("button", { name: "1年分を確認" }).click();
+  await page.waitForTimeout(500);
+  await ld.getByTestId("lesson-plan").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${out}/${name}-16-lesson-new.png` });
+  await page.keyboard.press("Escape"); await page.waitForTimeout(400);
+  await page.getByRole("button", { name: "設定", exact: true }).click();
+  await page.getByRole("navigation", { name: "設定の項目" }).getByRole("button", { name: "定期レッスン", exact: true }).click();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${out}/${name}-17-lesson-settings.png`, fullPage: true });
   await ctx.close();
 }
 await browser.close();

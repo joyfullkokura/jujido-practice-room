@@ -13,9 +13,11 @@ export type ReservationRow = {
   extras: string[]; discount: number; price_override: number | null; deleted_at: string | null;
   price_base: number; price_extras: number; price_net: number; price_tax: number; price_total: number;
   series_id: string | null;
+  /** 定期レッスンの1回（migration 012） */
+  lesson_id: number | null; parking: number;
 };
 export const RESERVATION_COLS =
-  "id, room_id, start_at, end_at, name, school, source, status, created_at, cancelled_at, category, teacher, course, people, contact, staff, note, payment, extras, discount, price_override, deleted_at, price_base, price_extras, price_net, price_tax, price_total, series_id";
+  "id, room_id, start_at, end_at, name, school, source, status, created_at, cancelled_at, category, teacher, course, people, contact, staff, note, payment, extras, discount, price_override, deleted_at, price_base, price_extras, price_net, price_tax, price_total, series_id, lesson_id, parking";
 export type RoomRow = {
   id: number; name: string; color: string; capacity: number | null;
   description: string | null; sort_order: number; is_public: boolean;
@@ -40,6 +42,31 @@ export async function fetchReservations(from: string, to: string): Promise<{ dat
 export async function fetchAllRooms() {
   return supabase.from("rooms").select(ROOM_COLS)
     .order("sort_order").order("id").returns<RoomRow[]>();
+}
+
+/** 講師マスタ（migration 012） */
+export type TeacherRow = { id: number; name: string; active: boolean; sort_order: number };
+export const fetchTeachers = () =>
+  supabase.from("teachers").select("id, name, active, sort_order").order("sort_order").order("id").returns<TeacherRow[]>();
+
+/** 定期レッスン（migration 012）。時刻は "HH:MM:SS" */
+export type LessonRow = {
+  id: number; student_name: string; school: string | null; teacher: string | null; course: string | null;
+  contact: string | null; note: string | null; room_id: number; weekday: number; start_time: string; end_time: string;
+  plan_count: number | null; monthly_fee: number | null; venue_rate: number | null; venue_fee: number | null;
+  parking: number; starts_on: string; ends_on: string | null; hold_until: string | null; auto_extend: boolean;
+};
+export const LESSON_COLS =
+  "id, student_name, school, teacher, course, contact, note, room_id, weekday, start_time, end_time, plan_count, monthly_fee, venue_rate, venue_fee, parking, starts_on, ends_on, hold_until, auto_extend";
+export const fetchLessons = () =>
+  supabase.from("lessons").select(LESSON_COLS).order("weekday").order("start_time").order("id").returns<LessonRow[]>();
+
+/** 定期レッスンの前後の余白・駐車場の設定 */
+export type LessonSettings = { lesson_buffer_min: number; parking_limit: number; parking_notice_threshold: number };
+export const DEFAULT_LESSON_SETTINGS: LessonSettings = { lesson_buffer_min: 30, parking_limit: 9, parking_notice_threshold: 4 };
+export async function fetchLessonSettings(): Promise<LessonSettings> {
+  const { data } = await supabase.from("shop_settings").select("lesson_buffer_min, parking_limit, parking_notice_threshold").eq("id", 1).maybeSingle();
+  return { ...DEFAULT_LESSON_SETTINGS, ...(data ?? {}) };
 }
 
 export type PriceSettings = { base_per_hour: number; add_per_person: number; hall_per_hour: number; tax_rate: number; public_charge: boolean };
@@ -73,6 +100,7 @@ export function explain(error: { code?: string; message: string } | null): strin
   if (!error) return "";
   switch (error.code) {
     case "23P01": return "その時間はほかの予約と重なっています。";
+    case "PK001": return error.message || "駐車場の上限を超えます。";
     case "23503": return "この部屋には予約が残っているため削除できません。代わりに「非公開」にしてください。";
     case "23514": return "入力内容を確認してください（文字数・時刻の単位など）。";
     case "42501": return "権限がありません。管理者のアカウントでログインしているか確認してください。";

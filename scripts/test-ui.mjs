@@ -491,7 +491,7 @@ async function trackPoint(page, room, time) {
   await page.getByRole("button", { name: "設定", exact: true }).click();
   await page.waitForTimeout(400);
   const subs = await page.getByRole("navigation", { name: "設定の項目" }).getByRole("button").allTextContents();
-  check("設定に 教室・営業時間・臨時休業・料金・変更履歴・アカウント がまとまっている", subs.join(",") === "教室,営業時間・休業日,臨時休業・予約不可,料金・楽器,変更履歴,アカウント", subs.join(","));
+  check("設定に 教室・営業時間・臨時休業・料金・講師・定期レッスン・変更履歴・アカウント がまとまっている", subs.join(",") === "教室,営業時間・休業日,臨時休業・予約不可,料金・楽器,講師,定期レッスン,変更履歴,アカウント", subs.join(","));
 
   await page.getByRole("button", { name: "営業時間・休業日", exact: true }).click();
   await page.waitForTimeout(400);
@@ -504,14 +504,19 @@ async function trackPoint(page, room, time) {
 
   await page.getByRole("button", { name: "変更履歴", exact: true }).click();
   await page.waitForTimeout(500);
-  const items = page.getByRole("list", { name: "変更履歴" }).locator("li");
+  const items = page.getByRole("list", { name: "変更履歴" }).locator(":scope > li");
   const text = async (i) => (await items.nth(i).textContent()) ?? "";
-  check("新しい順に並ぶ（5件）", await items.count() === 5 && (await text(0)).includes("10:05"));
+  check("新しい順に並ぶ（5件＋まとめ1行）", await items.count() === 6 && (await text(0)).includes("10:05"));
   check("予約のキャンセル：誰が・何を・前→後", (await text(0)).includes("予約　#8を変更") && (await text(0)).includes("予約状況：確定 → キャンセル") && (await text(0)).includes("admin@example.com"), await text(0));
   check("一般の予約画面からの予約は「一般の予約画面」と出る", (await text(1)).includes("一般の予約画面") && (await text(1)).includes("山田 太郎") && (await text(1)).includes("区分：一般貸出"), await text(1));
   check("料金設定の変更：消費税率 8 → 10", (await text(2)).includes("料金設定を変更") && (await text(2)).includes("消費税率(%)：8 → 10"), await text(2));
   check("営業時間の変更：日曜日の定休日 いいえ → はい", (await text(3)).includes("営業時間　日曜日を変更") && (await text(3)).includes("定休日：いいえ → はい"), await text(3));
   check("SQL Editor での変更は「SQL Editor（システム）」", (await text(4)).includes("SQL Editor（システム）") && (await text(4)).includes("部屋　L-1を追加"), await text(4));
+  const grp = (await text(5)) ?? "";
+  check("同じ操作の履歴（予約3件の追加）は1行にまとまる", grp.includes("予約 3件を追加") && grp.includes("山本 花") && grp.includes("3件の内容を見る") && grp.includes("12/04"), grp);
+  await items.nth(5).locator("summary").click();
+  await page.waitForTimeout(200);
+  check("押すと3件の中身が開く", await items.nth(5).locator("ul li").count() === 3);
   await ctx.close();
 }
 
@@ -562,6 +567,138 @@ async function trackPoint(page, room, time) {
   check("auth.updateUser に新しいパスワードだけを送る（メールアドレスや権限などは送らない）", puts.length === 1 && puts[0].password === "newpass123" && Object.keys(puts[0]).filter((k) => puts[0][k] != null).join(",") === "password", JSON.stringify(puts));
   check("変更後はログアウトして、ログイン画面に「新しいパスワードでログイン」と出る",
     await page.getByRole("heading", { name: "管理者ログイン" }).count() === 1 && await page.getByText("新しいパスワードでログインしてください").count() === 1);
+  await ctx.close();
+}
+
+// ───────── 管理画面：定期レッスン（フェーズ①） ─────────
+{
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  console.log("--- 管理画面：定期レッスン");
+  await page.getByRole("button", { name: "定期レッスン", exact: true }).click();
+  await page.waitForTimeout(500);
+  const dlg = page.getByRole("dialog");
+  const items = page.getByRole("list", { name: "定期レッスン一覧" }).locator("li");
+  const text = async (i) => (await items.nth(i).textContent()) ?? "";
+
+  check("定期レッスンが一覧に並ぶ（2件）", await items.count() === 2);
+  const t0 = await text(0);
+  check("曜日・時間・部屋・講師・コース・プラン・月謝・会場費・駐車場が出る",
+    ["山本 花", "毎週金曜", "16:00〜17:00", "L-1", "高山先生", "ピアノ初級", "月4回", "月謝 ¥12,000", "会場費 ¥3,000（25%）", "駐車場 2台"].every((x) => t0.includes(x)), t0);
+  const t1 = await text(1);
+  check("移行した定期（プラン・月謝なし）は「未設定」と出る", t1.includes("未設定") && t1.includes("プラン未設定"), t1);
+  check("仮押さえを延ばせなかった日があれば知らせる", await page.getByText(/仮押さえを延ばせなかった日が 1件/).count() === 1);
+
+  console.log("--- 管理画面：定期レッスンの登録（会場費の連動・1年分の確認）");
+  await page.getByRole("button", { name: "定期レッスンを登録", exact: true }).click();
+  await page.waitForTimeout(400);
+  const checkBtn = dlg.getByRole("button", { name: "1年分を確認" });
+  await checkBtn.click();
+  check("生徒名がないと進めない", await dlg.getByText("生徒名を入力してください。").count() === 1);
+  await dlg.getByLabel("生徒名（必須）").fill("テスト 生徒");
+  check("講師はリストから選ぶ（停止中の「扇」は出ない）", (await dlg.getByLabel("講師", { exact: true }).locator("option").allTextContents()).join(",") === "（選ばない）,高山,三吉,戸嶋");
+  await dlg.getByLabel("講師", { exact: true }).selectOption("三吉");
+  await checkBtn.click();
+  check("プランを選ばないと進めない", await dlg.getByText("プラン（月2回・3回・4回）を選んでください。").count() === 1);
+  await dlg.getByLabel("プラン").selectOption("3");
+  await checkBtn.click();
+  check("月謝がないと進めない", await dlg.getByText("月謝を入力してください。").count() === 1);
+  const val = async (l) => dlg.getByLabel(l, { exact: true }).inputValue();
+  await dlg.getByLabel("月謝", { exact: true }).fill("20000");
+  await dlg.getByLabel("会場費（%）").fill("30");
+  check("会場費を「%」で入れると金額が自動計算（月謝2万円の30% = 6,000円）", await val("会場費（円）") === "6000", await val("会場費（円）"));
+  await dlg.getByLabel("会場費（円）").fill("5000");
+  check("会場費を「金額」で入れると%が自動計算（5,000 ÷ 20,000 = 25%）", await val("会場費（%）") === "25", await val("会場費（%）"));
+  await dlg.getByLabel("月謝", { exact: true }).fill("24000");
+  check("最後に金額を入れていれば、月謝を変えても金額は保たれ%が計算し直される（5,000 ÷ 24,000 = 20.83%）", await val("会場費（円）") === "5000" && await val("会場費（%）") === "20.83", `${await val("会場費（円）")} / ${await val("会場費（%）")}`);
+  await dlg.getByLabel("会場費（%）").fill("10");
+  await dlg.getByLabel("月謝", { exact: true }).fill("30000");
+  check("最後に%を入れていれば、月謝を変えても%は保たれ金額が計算し直される（30,000の10% = 3,000円）", await val("会場費（円）") === "3000", await val("会場費（円）"));
+  check("講師の手取り（目安）が出る：¥30,000 − 会場費 ¥3,000 ＝ ¥27,000", ((await dlg.textContent()) ?? "").includes("¥27,000"));
+
+  await dlg.getByLabel("部屋").first().selectOption("3");
+  await dlg.getByLabel("曜日", { exact: true }).selectOption("5");
+  await dlg.getByLabel("駐車場").fill("2");
+  let req = page.waitForRequest((r) => /rpc\/create_lesson/.test(r.url()));
+  await checkBtn.click();
+  const dry = (await req).postDataJSON();
+  const f = dry.p_fields;
+  check("確認の依頼内容（確認だけ・曜日・時間・プラン・月謝・会場費・駐車場）",
+    dry.p_dry_run === true && f.student_name === "テスト 生徒" && f.teacher === "三吉" && f.room_id === 3 && f.weekday === 5 && f.start_time === "16:00"
+    && f.end_time === "17:00" && f.plan_count === 3 && f.monthly_fee === 30000 && f.venue_rate === 10 && f.venue_fee === 3000 && f.parking === 2, JSON.stringify(f));
+  await page.waitForTimeout(400);
+  const plan = (await page.getByTestId("lesson-plan").textContent().catch(() => "")) ?? "";
+  check("1年分のうち「仮押さえできる3件・作れない2件」を事前に表示", plan.includes("仮押さえできる 3件") && plan.includes("作れない 2件"), plan.slice(0, 70));
+  check("作れない日の理由（重複・定休日）が一覧で出る", plan.includes("重複：16:00〜17:00 生徒 3") && plan.includes("定休日"));
+  req = page.waitForRequest((r) => /rpc\/create_lesson/.test(r.url()) && r.postDataJSON().p_dry_run === false);
+  await dlg.getByRole("button", { name: "3件を仮押さえして登録する" }).click();
+  await req;
+  await page.waitForTimeout(400);
+  check("登録後に結果（仮押さえ3件・作れなかった日2件）を表示", await dlg.getByText("定期レッスンを登録しました").count() === 1
+    && await dlg.getByText(/仮押さえ 3件/).count() === 1 && await dlg.getByText(/作れなかった日 2件/).count() === 1);
+  await dlg.getByRole("button", { name: "閉じる" }).last().click();
+  await page.waitForTimeout(400);
+
+  console.log("--- 管理画面：駐車場の上限を超える登録はできない");
+  await page.getByRole("button", { name: "定期レッスンを登録", exact: true }).click();
+  await page.waitForTimeout(300);
+  await dlg.getByLabel("生徒名（必須）").fill("テスト 駐車場");
+  await dlg.getByLabel("プラン").selectOption("4");
+  await dlg.getByLabel("月謝", { exact: true }).fill("10000");
+  await dlg.getByLabel("会場費（円）").fill("2000");
+  await dlg.getByLabel("駐車場").fill("6");
+  await dlg.getByRole("button", { name: "1年分を確認" }).click();
+  await page.waitForTimeout(400);
+  const plan2 = (await page.getByTestId("lesson-plan").textContent().catch(() => "")) ?? "";
+  check("駐車場が上限を超える日が理由つきで出る", plan2.includes("駐車場が上限（9台）を超えます"), plan2.slice(0, 80));
+  check("上限を超える日があると「登録する」ボタンは出ず、登録できない", await dlg.getByRole("button", { name: /仮押さえして登録する/ }).count() === 0
+    && await dlg.getByText("駐車場が上限を超える日があるため、登録できません。").count() === 1);
+  await closeSheet(page);
+
+  console.log("--- 管理画面：定期レッスンの編集・終了");
+  await items.nth(0).locator("button").click();
+  await page.waitForTimeout(400);
+  check("編集では曜日・時間・部屋は変えられず、内容が表示される", (await dlg.textContent())?.includes("毎週金曜 16:00〜17:00　L-1") === true && await dlg.getByLabel("曜日", { exact: true }).count() === 0);
+  check("月謝・会場費・駐車場が入っている", await val("月謝") === "12000" && await val("会場費（%）") === "25" && await val("会場費（円）") === "3000" && await val("駐車場") === "2");
+  await dlg.getByLabel("駐車場").fill("3");
+  req = page.waitForRequest((r) => /rpc\/update_lesson/.test(r.url()));
+  await dlg.getByRole("button", { name: "保存", exact: true }).click();
+  const upd = (await req).postDataJSON();
+  check("保存すると update_lesson に反映される（駐車場 3台・プラン・月謝）", upd.p_id === 1 && upd.p_fields.parking === 3 && upd.p_fields.plan_count === 4 && upd.p_fields.monthly_fee === 12000, JSON.stringify(upd.p_fields).slice(0, 120));
+  await page.waitForTimeout(400);
+  await items.nth(1).locator("button").click();
+  await page.waitForTimeout(400);
+  await dlg.getByRole("button", { name: "保存", exact: true }).click();
+  check("未設定の定期は、プランと月謝を入れるまで保存できない", await dlg.getByText("プラン（月2回・3回・4回）を選んでください。").count() === 1);
+  await closeSheet(page);
+  await items.nth(0).locator("button").click();
+  await page.waitForTimeout(400);
+  page.on("dialog", (d) => d.accept());
+  req = page.waitForRequest((r) => /rpc\/end_lesson/.test(r.url()));
+  await dlg.getByRole("button", { name: "この定期を終了" }).click();
+  const end = (await req).postDataJSON();
+  check("「この定期を終了」で end_lesson（今日以降の枠を開放）", end.p_id === 1 && end.p_from === DAY, JSON.stringify(end));
+  await page.waitForTimeout(400);
+
+  console.log("--- 管理画面：設定（講師・定期レッスン・駐車場）");
+  await page.getByRole("button", { name: "設定", exact: true }).click();
+  const nav = page.getByRole("navigation", { name: "設定の項目" });
+  await nav.getByRole("button", { name: "講師", exact: true }).click();
+  await page.waitForTimeout(300);
+  check("講師マスタが並ぶ（4人・停止中の扇も一覧にある）", await page.getByRole("list", { name: "講師一覧" }).locator("li").count() === 4);
+  await nav.getByRole("button", { name: "定期レッスン", exact: true }).click();
+  await page.waitForTimeout(300);
+  check("前後の余白30分・駐車場の上限9台・案内の切り替え4台が出る",
+    await page.getByLabel("定期レッスンの前後の余白（分）").inputValue() === "30" && await page.getByLabel("駐車場の上限（台）").inputValue() === "9"
+    && await page.getByLabel("一般画面で「利用できません」に切り替える台数").inputValue() === "4");
+  await page.getByLabel("駐車場の上限（台）").fill("8");
+  await page.getByLabel("定期レッスンの前後の余白（分）").fill("45");
+  req = page.waitForRequest((r) => /shop_settings/.test(r.url()) && r.method() === "PATCH");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  const st = (await req).postDataJSON();
+  check("設定を保存できる（余白45分・上限8台）", st.lesson_buffer_min === 45 && st.parking_limit === 8 && st.parking_notice_threshold === 4, JSON.stringify(st));
   await ctx.close();
 }
 

@@ -6,6 +6,7 @@ import { fmtLen, fmtMin } from "@/lib/types";
 import { CATEGORIES, CATEGORY_KEYS, PAYMENTS, PAYMENT_KEYS, STATUSES, STATUS_KEYS, defaultPayment, isActive, type Category, type Payment, type Status } from "@/lib/booking";
 import { describe, explain, fetchHallExtras, fmtStamp, quotePrice, sourceLabel, yen, type HallExtra, type Quote, type ReservationRow, type RoomRow } from "@/lib/admin";
 import BottomSheet from "@/components/BottomSheet";
+import TeacherSelect from "@/components/admin/TeacherSelect";
 import { Badge, Button, Field, Notice, inputCls } from "@/components/ui";
 
 /** フォームの中身（新規・編集共通） */
@@ -14,7 +15,7 @@ export type Draft = {
   category: Category; name: string; school: string; teacher: string; course: string; people: number;
   contact: string; staff: string; note: string; payment: Payment; status: Status;
   extras: string[]; discount: number; price_override: number | null;
-  source?: string | null; created_at?: string; series_id?: string | null;
+  source?: string | null; created_at?: string; series_id?: string | null; lesson_id?: number | null;
 };
 
 export function newDraft(p: { date: string; room_id: number; start: number; end: number; staff: string } & Partial<Draft>): Draft {
@@ -27,7 +28,7 @@ export function draftOf(r: ReservationRow): Draft {
   return { id: r.id, date: d.date, room_id: r.room_id, start: d.start, end: d.end, category: r.category, name: r.name,
     school: r.school ?? "", teacher: r.teacher ?? "", course: r.course ?? "", people: r.people, contact: r.contact ?? "",
     staff: r.staff ?? "", note: r.note ?? "", payment: r.payment, status: r.status, extras: r.extras ?? [], discount: r.discount,
-    price_override: r.price_override, source: r.source, created_at: r.created_at, series_id: r.series_id };
+    price_override: r.price_override, source: r.source, created_at: r.created_at, series_id: r.series_id, lesson_id: r.lesson_id };
 }
 
 type SeriesRow = { day: string; ok: boolean; reason: string | null; id: number | null };
@@ -173,6 +174,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
           <h2 className="text-xl font-bold">{isNew ? "新規予約" : "予約の編集"}</h2>
           {!isNew && <Badge tone={d.status === "cancelled" ? "red" : "accent"}>{STATUSES[initial.status]}</Badge>}
           {d.series_id && <Badge>定期</Badge>}
+          {d.lesson_id && <Badge>定期レッスン</Badge>}
         </div>
 
         <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -232,7 +234,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
           </Field>
           <Field label="利用者名・団体名（必須）" className="col-span-2">{text("name", 50)}</Field>
           <Field label="学校名" className="col-span-2">{text("school", 50)}</Field>
-          <Field label="講師">{text("teacher", 40)}</Field>
+          <Field label="講師"><TeacherSelect value={d.teacher} onChange={(v) => set({ teacher: v })} /></Field>
           <Field label="コース">{text("course", 40)}</Field>
           <Field label="人数">
             <input type="number" min={1} max={200} inputMode="numeric" value={d.people}
@@ -269,6 +271,8 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
               className={`${inputCls} h-auto py-2`} />
           </Field>
         </section>
+
+        {d.lesson_id && <Notice tone="info">定期レッスンの1回です。月謝・会場費・駐車場は「定期レッスン」タブで設定します。</Notice>}
 
         <PriceBox quote={quote} category={d.category} discount={d.discount} override={d.price_override} />
 

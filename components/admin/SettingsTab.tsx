@@ -8,6 +8,8 @@ import ClosuresTab from "@/components/admin/ClosuresTab";
 import PricesTab from "@/components/admin/PricesTab";
 import HistoryTab from "@/components/admin/HistoryTab";
 import AccountTab from "@/components/admin/AccountTab";
+import TeachersTab from "@/components/admin/TeachersTab";
+import LessonSettingsTab from "@/components/admin/LessonSettings";
 import { Button, Field, Notice, SectionTitle, TimeSelect } from "@/components/ui";
 
 const SUBS = [
@@ -15,6 +17,8 @@ const SUBS = [
   { key: "hours", label: "営業時間・休業日" },
   { key: "closures", label: "臨時休業・予約不可" },
   { key: "prices", label: "料金・楽器" },
+  { key: "teachers", label: "講師" },
+  { key: "lessons", label: "定期レッスン" },
   { key: "history", label: "変更履歴" },
   { key: "account", label: "アカウント" },
 ] as const;
@@ -39,6 +43,8 @@ export default function SettingsTab({ rooms, reloadRooms, email }: { rooms: Room
         {sub === "hours" && (<><HoursTab /><WindowSettings /></>)}
         {sub === "closures" && <ClosuresTab rooms={rooms} />}
         {sub === "prices" && <PricesTab />}
+        {sub === "teachers" && <TeachersTab />}
+        {sub === "lessons" && <LessonSettingsTab />}
         {sub === "account" && <AccountTab email={email} />}
         {sub === "history" && <div className="px-4 py-4 md:px-0"><HistoryTab rooms={rooms} /></div>}
       </div>

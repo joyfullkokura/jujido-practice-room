@@ -8,6 +8,7 @@ import DayTab from "@/components/admin/DayTab";
 import ListTab from "@/components/admin/ListTab";
 import SearchTab, { type SearchPick } from "@/components/admin/SearchTab";
 import SettingsTab from "@/components/admin/SettingsTab";
+import LessonsTab, { type SkippedHold } from "@/components/admin/LessonsTab";
 import { PW_CHANGED_KEY } from "@/components/admin/AccountTab";
 import SalesTab from "@/components/admin/SalesTab";
 import DashboardTab from "@/components/admin/DashboardTab";
@@ -15,6 +16,7 @@ import ReportTab from "@/components/admin/ReportTab";
 
 const TABS = [
   { key: "day", label: "予約表" },
+  { key: "lessons", label: "定期レッスン" },
   { key: "search", label: "空き教室検索" },
   { key: "sales", label: "売上" },
   { key: "dashboard", label: "ダッシュボード" },
@@ -59,6 +61,11 @@ function AdminShell({ email }: { email: string }) {
   const [tab, setTab] = useState<Tab>("day");
   const [rooms, setRooms] = useState<RoomRow[]>([]);
   const [pick, setPick] = useState<SearchPick | null>(null);
+  // 仮押さえを1年先まで延ばす（足りない分だけ。延ばせなかった日は定期レッスンの画面で知らせる）
+  const [skipped, setSkipped] = useState<SkippedHold[]>([]);
+  useEffect(() => {
+    supabase.rpc("extend_lesson_holds").then(({ data, error }) => { if (!error) setSkipped(((data as SkippedHold[]) ?? []).filter((x) => x.reason)); });
+  }, []);
   const reloadRooms = useCallback(async () => {
     const { data } = await fetchAllRooms();
     setRooms(data ?? []);
@@ -98,6 +105,7 @@ function AdminShell({ email }: { email: string }) {
       </header>
       <main className="mx-auto max-w-6xl pb-24 md:px-8">
         {tab === "day" && <DayTab rooms={rooms} staff={email.split("@")[0]} pick={pick} onPickUsed={() => setPick(null)} />}
+        {tab === "lessons" && <LessonsTab rooms={rooms} skipped={skipped} />}
         {tab === "sales" && <SalesTab rooms={rooms} />}
         {tab === "dashboard" && <DashboardTab rooms={rooms} />}
         {tab === "report" && <ReportTab rooms={rooms} />}

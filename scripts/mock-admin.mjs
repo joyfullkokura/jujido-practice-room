@@ -24,7 +24,7 @@ export const R = (room_id, s, e, name, o = {}) => ({
   id: ++seq, room_id, start_at: t(s), end_at: t(e), name, school: null, source: "admin", status: "confirmed",
   created_at: t("08:12", "2026-11-25"), cancelled_at: null, category: "rental", teacher: null, course: null, people: 1,
   contact: null, staff: null, note: null, payment: "unpaid", extras: [], discount: 0, price_override: null, deleted_at: null,
-  price_base: 0, price_extras: 0, price_net: 0, price_tax: 0, price_total: 0, series_id: null, ...o,
+  price_base: 0, price_extras: 0, price_net: 0, price_tax: 0, price_total: 0, series_id: null, lesson_id: null, parking: 0, ...o,
 });
 // 練習室A: 11:00-12:30 仮予約（一般貸出）、17:15-18:45 確定 ／ B: 13:00-14:00 メンテナンス ／ L-1: 16:00-17:00 レッスン
 export const RESERVATIONS = [
@@ -65,7 +65,30 @@ const series = (b) => {
   }
   return out;
 };
-export const SHOP = { analysis_open: "09:00:00", analysis_close: "21:00:00" };
+export const SHOP = { analysis_open: "09:00:00", analysis_close: "21:00:00", lesson_buffer_min: 30, parking_limit: 9, parking_notice_threshold: 4 };
+
+// 講師マスタ・定期レッスン（migration 012）
+export const TEACHERS = [
+  { id: 1, name: "高山", active: true, sort_order: 1 }, { id: 2, name: "三吉", active: true, sort_order: 2 },
+  { id: 3, name: "戸嶋", active: true, sort_order: 3 }, { id: 4, name: "扇", active: false, sort_order: 4 },
+];
+const L = (id, o) => ({ id, student_name: "", school: null, teacher: null, course: null, contact: null, note: null, room_id: 3, weekday: 5,
+  start_time: "16:00:00", end_time: "17:00:00", plan_count: null, monthly_fee: null, venue_rate: null, venue_fee: null, parking: 0,
+  starts_on: "2026-04-03", ends_on: null, hold_until: "2027-11-26", auto_extend: true, ...o });
+export const LESSONS = [
+  L(1, { student_name: "山本 花", teacher: "高山", course: "ピアノ初級", contact: "090-0000-0000", plan_count: 4, monthly_fee: 12000, venue_rate: 25, venue_fee: 3000, parking: 2 }),
+  L(2, { student_name: "旧 定期 太郎", room_id: 4, weekday: 3, start_time: "15:00:00", end_time: "16:00:00", starts_on: "2026-09-02", hold_until: "2026-12-23", auto_extend: false }),
+];
+/** create_lesson のモック：1回目と3〜4回目は仮押さえできる、2回目は重複、3回目は定休日。駐車場 6台以上は「上限超え」 */
+export const lessonPlan = (b) => {
+  const f = b.p_fields, out = [];
+  for (let i = 0, d = f.starts_on; i < 5; i++, d = new Date(Date.parse(d + "T00:00:00Z") + 7 * 864e5).toISOString().slice(0, 10)) {
+    const reason = f.parking > 5 && i === 0 ? "駐車場が上限（9台）を超えます" : i === 1 ? "重複：16:00〜17:00 生徒 3" : i === 2 ? "定休日" : null;
+    out.push({ day: d, ok: !reason, reason, id: reason || b.p_dry_run ? null : 2000 + i });
+  }
+  return out;
+};
+export const EXTEND_SKIPPED = [{ lesson: 1, day: "2027-01-01", ok: false, reason: "重複：16:00〜17:00 生徒 3" }];
 const A = (id, at, kind, email, table_name, row_id, action, before, after) => ({ id, at: t(at), actor_kind: kind, actor_email: email, table_name, row_id, action, before, after });
 export const AUDIT = [
   A(5, "10:05", "admin", "admin@example.com", "reservations", "8", "update", { status: "confirmed", cancelled_at: null }, { status: "cancelled", cancelled_at: t("10:05") }),
@@ -74,6 +97,10 @@ export const AUDIT = [
   A(3, "09:30", "admin", "admin@example.com", "price_settings", "1", "update", { tax_rate: 8 }, { tax_rate: 10 }),
   A(2, "09:20", "admin", "admin@example.com", "business_hours", "0", "update", { is_closed: false }, { is_closed: true }),
   A(1, "09:00", "system", null, "rooms", "3", "insert", null, { id: 3, name: "L-1", capacity: 4, is_public: false, instruments: "アップライトピアノ" }),
+  // 1回の操作（定期レッスンの登録）で3件。同じ時刻・同じ人・同じ表・同じ種類なので1行にまとまる
+  ...[8, 7, 6].map((id, i) => A(id, "08:50", "admin", "admin@example.com", "reservations", String(100 + i), "insert", null,
+    { id: 100 + i, room_id: 3, start_at: t("16:00", `2026-12-${String(4 + 7 * (2 - i)).padStart(2, "0")}`), end_at: t("17:00", `2026-12-${String(4 + 7 * (2 - i)).padStart(2, "0")}`),
+      name: "山本 花", category: "lesson", status: "tentative", people: 1, payment: "free", parking: 2, lesson_id: 1 })),
 ];
 export const CLOSURES = [{ id: 1, room_id: null, start_at: t("20:00"), end_at: t("21:00"), reason: "店の都合" }];
 
@@ -88,6 +115,12 @@ export async function openAdmin(page, url, { rooms = ROOMS, reservations = RESER
     instruments: x.instruments, capacity: x.capacity, is_hall: x.is_hall, is_public: x.is_public, total: quote(rooms, { p_category: "rental", p_room_id: x.id,
       p_start_at: t("10:00"), p_end_at: t("11:00"), p_people: 1 })[0].total })) }));
   await page.route(/\/rest\/v1\/hall_extras/, (r) => r.fulfill({ json: EXTRAS }));
+  await page.route(/\/rest\/v1\/teachers/, (r) => r.request().method() === "GET" ? r.fulfill({ json: TEACHERS }) : r.fulfill({ status: 201, json: [] }));
+  await page.route(/\/rest\/v1\/lessons/, (r) => r.fulfill({ json: LESSONS }));
+  await page.route(/\/rest\/v1\/rpc\/create_lesson/, (r) => r.fulfill({ json: lessonPlan(r.request().postDataJSON()) }));
+  await page.route(/\/rest\/v1\/rpc\/update_lesson/, (r) => r.fulfill({ status: 204, body: "" }));
+  await page.route(/\/rest\/v1\/rpc\/end_lesson/, (r) => r.fulfill({ json: 12 }));
+  await page.route(/\/rest\/v1\/rpc\/extend_lesson_holds/, (r) => r.fulfill({ json: EXTEND_SKIPPED }));
   await page.route(/\/rest\/v1\/shop_settings/, (r) => r.request().method() === "GET" ? r.fulfill({ json: SHOP }) : r.fulfill({ status: 204 }));
   await page.route(/\/rest\/v1\/audit_log/, (r) => r.fulfill({ json: AUDIT }));
   await page.route(/\/rest\/v1\/price_settings/, (r) => r.fulfill({ json: SETTINGS }));

@@ -10,6 +10,8 @@ export const heatHoursOf = (w: { open: number; close: number }) => Array.from({ 
 type Row = {
   id: number; room_id: number; start_at: string; end_at: string; status: string; deleted_at?: string | null;
   category: string; payment: string; price_total: number; source: string | null; school: string | null;
+  /** 定期レッスンの仮押さえ（確定前）は実際の利用に数えない */
+  lesson_id?: number | null;
 };
 type HoursRow = { weekday: number; open_time: string; close_time: string; is_closed: boolean };
 type ClosureRow = { room_id: number | null; start_at: string; end_at: string };
@@ -86,6 +88,7 @@ export function monthStats(p: { month: string; rows: Row[]; roomIds: number[]; h
 
   for (const r of p.rows) {
     if (r.status === "cancelled" || r.deleted_at) continue;
+    if (r.status === "tentative" && r.lesson_id) continue;
     const s = fromISO(r.start_at);
     if (!s.date.startsWith(p.month)) continue;
     src.set(sourceName(r.source), (src.get(sourceName(r.source)) ?? 0) + 1);

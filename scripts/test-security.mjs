@@ -92,10 +92,15 @@ r = await book("17:30", "20:45");
 check("3時間15分（3時間超）は拒否", r.error?.code === "P0001", desc(r));
 r = await book("18:10", "19:10");
 check("15分単位でない時刻 18:10 は拒否", r.error?.code === "P0001", desc(r));
-r = await book("09:45", "10:30");
-check("開店前 9:45 開始は拒否", r.error?.code === "P0001", desc(r));
-r = await book("20:30", "21:15");
-check("閉店後 21:15 終了は拒否", r.error?.code === "P0001", desc(r));
+// 営業時間は店が変えるので、テスト日の曜日の営業時間を読んで境界を作る（10:00〜21:00 と決め打ちしない）
+const toM = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+const hmm = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+const hrs = (await sb.from("business_hours").select("open_time, close_time").eq("weekday", new Date(date + "T00:00:00Z").getUTCDay())).data?.[0];
+const openM = hrs ? toM(hrs.open_time) : 600, closeM = hrs ? toM(hrs.close_time) : 1260;
+r = await book(hmm(openM - 15), hmm(openM + 30));
+check(`開店前（開店 ${hmm(openM)} の15分前）開始は拒否`, r.error?.code === "P0001", desc(r));
+r = await book(hmm(closeM - 30), hmm(closeM + 15));
+check(`閉店後（閉店 ${hmm(closeM)} の15分後）終了は拒否`, r.error?.code === "P0001", desc(r));
 r = await book("17:00", "16:30");
 check("終了が開始より前は拒否", r.error?.code === "P0001", desc(r));
 r = await sb.rpc("create_reservation", { p_room_id: ROOM, p_start_at: at("11:00", "2020-01-01"), p_end_at: at("12:00", "2020-01-01"), p_name: "__TEST__" });
@@ -617,6 +622,168 @@ if (!has004) {
         }
       }
       await u5.auth.signOut();
+    }
+    // ───────── 定期レッスン・講師・駐車場（migration 012）。テストデータは __TEST__・2099年だけ ─────────
+    const has012 = !(await a.from("lessons").select("id").limit(1)).error;
+    if (!has012) {
+      console.log("\n⚠ migration 012 が未実行のため、定期レッスン・講師・駐車場のテストはスキップ");
+    } else {
+      console.log("--- 定期レッスン・講師・駐車場（migration 012）");
+      const plusD = (n) => new Date(Date.parse(date + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
+      const hm2 = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+      const d1 = plusD(7);   // 定期の開始日（テスト日と同じ曜日。営業日であることはここまでのテストで確認済み）
+      const wd = new Date(d1 + "T00:00:00Z").getUTCDay();
+      const lf = (o = {}) => ({ student_name: "__TEST__", course: "__T_A__", teacher: "", room_id: ROOM, weekday: wd, start_time: "16:00", end_time: "17:00",
+        plan_count: 4, monthly_fee: 12000, venue_rate: 25, parking: 5, starts_on: d1, ...o });
+      const mk = (o, dry = false, horizon = 28) => a.rpc("create_lesson", { p_fields: lf(o), p_dry_run: dry, p_horizon_days: horizon });
+      const S0 = (await a.from("shop_settings").select("lesson_buffer_min, parking_limit, parking_notice_threshold").eq("id", 1).single()).data;
+      const lim = S0.parking_limit, buf = S0.lesson_buffer_min, pA = Math.max(1, lim - 4);
+      const allOk = (x) => !x.error && (x.data ?? []).length > 0 && x.data.every((y) => y.ok);
+      const allParking = (x) => !x.error && (x.data ?? []).length > 0 && x.data.every((y) => !y.ok && (y.reason ?? "").startsWith("駐車場"));
+
+      // 権限：一般の人・管理者でないユーザー・内部用の関数
+      r = await sb.from("lessons").select("id");
+      check("一般の人は定期レッスンを読めない", denied(r), desc(r));
+      r = await sb.from("teachers").select("id");
+      check("一般の人は講師マスタを読めない", denied(r), desc(r));
+      r = await sb.from("teachers").insert({ name: "__TEST__講師" });
+      check("一般の人は講師を追加できない", !!r.error, desc(r));
+      for (const [label, fn, args] of [
+        ["定期の登録（create_lesson）", "create_lesson", { p_fields: lf(), p_dry_run: true }],
+        ["定期の編集（update_lesson）", "update_lesson", { p_id: 1, p_fields: lf() }],
+        ["定期の終了（end_lesson）", "end_lesson", { p_id: 1, p_from: d1 }],
+        ["仮押さえの延長（extend_lesson_holds）", "extend_lesson_holds", {}],
+      ]) {
+        r = await sb.rpc(fn, args);
+        check(`一般の人は${label}を使えない`, !!r.error, desc(r));
+      }
+      const { c: u6 } = await login(env.TEST_USER_EMAIL, env.TEST_USER_PASSWORD);
+      if ((await u6.rpc("is_admin")).data === false) {
+        r = await u6.from("lessons").select("id");
+        check("管理者でないユーザーは定期レッスンを読めない", denied(r), desc(r));
+        r = await u6.from("teachers").insert({ name: "__TEST__講師" });
+        check("管理者でないユーザーは講師を追加できない", !!r.error, desc(r));
+        for (const [fn, args] of [["create_lesson", { p_fields: lf(), p_dry_run: true }], ["update_lesson", { p_id: 1, p_fields: lf() }],
+                                  ["end_lesson", { p_id: 1, p_from: d1 }], ["extend_lesson_holds", {}]]) {
+          r = await u6.rpc(fn, args);
+          check(`管理者でないユーザーは ${fn} を使えない（管理者だけが使えます）`, !!r.error && /管理者だけ/.test(r.error.message), desc(r));
+        }
+      }
+      await u6.auth.signOut();
+      r = await a.rpc("_parking_total", { p_start: at("10:00", d1), p_end: at("11:00", d1), p_add: 1, p_exclude: null });
+      check("内部用の関数（駐車場の計算）は管理者でも直接呼べない", !!r.error, desc(r));
+      r = await a.rpc("_place_lesson_holds", { p_lesson_id: null, p_room_id: ROOM, p_weekday: wd, p_start: "10:00", p_end: "11:00", p_parking: 0, p_from: d1, p_to: d1, p_fields: {}, p_dry: true });
+      check("内部用の関数（仮押さえの作成）は管理者でも直接呼べない", !!r.error, desc(r));
+
+      // 講師マスタ
+      r = await a.from("teachers").insert({ name: "__TEST__講師" }).select("id");
+      check("管理者は講師を追加できる", !!r.data?.[0]?.id, desc(r));
+      r = await a.from("teachers").insert({ name: "__TEST__講師" });
+      check("同じ名前の講師は追加できない (23505)", r.error?.code === "23505", desc(r));
+
+      // 登録：確認と登録
+      r = await mk({ parking: pA }, true);
+      check("定期の確認：1年分（テストでは4週先まで）の5回が仮押さえできる", !r.error && r.data?.length === 5 && r.data.every((x) => x.ok), desc(r));
+      r = await a.from("lessons").select("id").eq("course", "__T_A__");
+      check("確認だけ（dry run）では定期レッスンも作られない", r.data?.length === 0, desc(r));
+      r = await mk({ parking: pA });
+      check("登録すると5回分の仮押さえができる", !r.error && (r.data ?? []).filter((x) => x.ok && x.id).length === 5, desc(r));
+      const lessonA = (await a.from("lessons").select("id, hold_until, plan_count, monthly_fee, venue_fee, venue_rate").eq("course", "__T_A__")).data?.[0];
+      check("会場費は%から金額が自動計算される（12,000円の25% = 3,000円）", lessonA?.venue_fee === 3000 && Number(lessonA?.venue_rate) === 25, JSON.stringify(lessonA));
+      const holds = (await a.from("reservations").select("id, status, category, parking, lesson_id, name").eq("lesson_id", lessonA?.id).order("start_at")).data ?? [];
+      check("できた予約は「仮予約・通常レッスン・駐車場つき」で定期レッスンにつながる",
+        holds.length === 5 && holds.every((x) => x.status === "tentative" && x.category === "lesson" && x.parking === pA && x.name === "__TEST__"), JSON.stringify(holds[0]));
+      const au = (await a.from("audit_log").select("at").eq("table_name", "reservations").eq("action", "insert").in("row_id", holds.map((x) => String(x.id)))).data ?? [];
+      check("1回の操作で作った仮押さえの履歴は同じ時刻で記録される（画面で1行にまとまる）", au.length === 5 && new Set(au.map((x) => x.at)).size === 1, `${au.length}件 / 時刻${new Set(au.map((x) => x.at)).size}種類`);
+
+      // 一般の人から見える内容
+      r = await sb.rpc("create_reservation", { p_room_id: ROOM, p_start_at: at("16:30", d1), p_end_at: at("17:30", d1), p_name: "__TEST__" });
+      check("仮押さえの時間は一般の予約を拒否 (23P01)", r.error?.code === "23P01", desc(r));
+      r = await sb.from("booked_slots").select("*").eq("room_id", ROOM).eq("start_at", at("16:00", d1));
+      check("一般の人には仮押さえも時間帯だけが見える（名前・区分・駐車場は出ない）", r.data?.length === 1 && Object.keys(r.data[0]).sort().join(",") === "end_at,is_maint,room_id,start_at", desc(r));
+      r = await a.from("reservations").insert({ room_id: ROOM, name: "__TEST__", start_at: at("20:00", d1), end_at: at("20:30", d1), parking: lim, lesson_id: lessonA?.id });
+      check("予約の行から駐車場の台数・定期レッスンを直接書き込むことはできない（専用の関数だけ）", !!r.error, desc(r));
+
+      // 入力の検証
+      r = await mk({ course: "__T_V__", monthly_fee: 1000, venue_rate: null, venue_fee: 2000 }, true);
+      check("会場費が月謝を超える定期は拒否 (23514)", r.error?.code === "23514", desc(r));
+      r = await mk({ course: "__T_V__", plan_count: 5 }, true);
+      check("プランは月2・3・4回だけ (23514)", r.error?.code === "23514", desc(r));
+      r = await mk({ course: "__T_V__", start_time: "16:10", end_time: "17:00" }, true);
+      check("時刻は15分単位 (23514)", r.error?.code === "23514", desc(r));
+
+      // 駐車場の上限
+      if (OTHER) {
+        const overlapOpts = { course: "__T_B__", room_id: OTHER, start_time: "16:30", end_time: "17:30" };
+        r = await mk({ ...overlapOpts, parking: 5 }, true);
+        check(`駐車場：時間が重なるレッスンの合計（${pA}+5=${pA + 5}台）が上限（${lim}台）を超える日は、理由つきで知らせる`, allParking(r), desc(r));
+        r = await mk({ ...overlapOpts, parking: 5 }, false);
+        check("上限を超える登録は DB が拒否する (PK001)", r.error?.code === "PK001", desc(r));
+        r = await a.from("lessons").select("id").eq("course", "__T_B__");
+        check("拒否された定期レッスンは作られない", r.data?.length === 0, desc(r));
+
+        const touch = 17 * 60 + 2 * buf;
+        r = await mk({ course: "__T_B__", room_id: OTHER, start_time: hm2(touch), end_time: hm2(touch + 60), parking: 5 }, true);
+        check(`前後の余白（${buf}分）を挟んで離れていれば、同じ台数でも登録できる（余白どうしが接するだけなら重ならない）`, allOk(r), desc(r));
+        if (buf > 0) {
+          const near = 17 * 60 + buf;
+          const nearArgs = { course: "__T_B__", room_id: OTHER, start_time: hm2(near), end_time: hm2(near + 60), parking: 5 };
+          r = await mk(nearArgs, true);
+          check(`余白も駐車場の利用時間に数える：A の終了(17:00)の${buf}分後に始まる別の部屋の定期も、余白が重なるので拒否`, allParking(r), desc(r));
+          try {
+            await a.from("shop_settings").update({ lesson_buffer_min: 0 }).eq("id", 1);
+            r = await mk(nearArgs, true);
+            check("設定で余白を0分にすると、同じ条件で登録できる", allOk(r), desc(r));
+          } finally {
+            await a.from("shop_settings").update({ lesson_buffer_min: buf }).eq("id", 1);
+          }
+        }
+        r = await mk({ ...overlapOpts, parking: lim - pA }, false);
+        check(`ちょうど上限（${pA}+${lim - pA}=${lim}台）までは登録できる`, allOk(r) || (r.data ?? []).filter((x) => x.ok).length === 5, desc(r));
+        const third = rooms[2]?.id;
+        if (third) {
+          r = await mk({ course: "__T_C__", room_id: third, start_time: "16:30", end_time: "17:30", parking: 1 }, true);
+          check(`あと1台でも上限（${lim}台）を超えれば拒否（3つ目の部屋・合計${lim + 1}台）`, allParking(r), desc(r));
+        }
+        r = await mk({ course: "__T_C__", room_id: OTHER, start_time: "20:00", end_time: "21:00", parking: lim }, true);
+        check("時間が重ならなければ、上限いっぱいの台数でも登録できる", allOk(r), desc(r));
+      }
+      r = await a.rpc("update_lesson", { p_id: lessonA.id, p_fields: lf({ parking: lim + 1 }) });
+      check("上限を超える台数への変更は拒否 (PK001)", r.error?.code === "PK001", desc(r));
+      check("拒否されたとき、台数はそのまま", (await a.from("lessons").select("parking").eq("id", lessonA.id).single()).data?.parking === pA);
+
+      // 編集・終了・延長
+      r = await a.rpc("update_lesson", { p_id: lessonA.id, p_fields: lf({ teacher: "__T_TEACH__", plan_count: 3, monthly_fee: 15000, venue_rate: null, venue_fee: 3000 }) });
+      check("定期レッスンの内容を変更できる", !r.error, desc(r));
+      const la2 = (await a.from("lessons").select("venue_rate, plan_count").eq("id", lessonA.id).single()).data;
+      check("会場費の金額だけ入れると%が自動計算される（3,000 ÷ 15,000 = 20%）", Number(la2?.venue_rate) === 20 && la2?.plan_count === 3, JSON.stringify(la2));
+      const h2 = (await a.from("reservations").select("teacher").eq("lesson_id", lessonA.id).is("deleted_at", null)).data ?? [];
+      check("変更はこれからの仮押さえにも反映される", h2.length === 5 && h2.every((x) => x.teacher === "__T_TEACH__"));
+
+      r = await a.rpc("end_lesson", { p_id: lessonA.id, p_from: plusD(7 + 14) });
+      check("定期の終了：指定日以降の仮押さえを削除（3件）", r.data === 3, desc(r));
+      r = await sb.rpc("create_reservation", { p_room_id: ROOM, p_start_at: at("16:30", plusD(21)), p_end_at: at("17:30", plusD(21)), p_name: "__TEST__" });
+      check("終了した日の枠は一般貸出に開放される", !r.error, desc(r));
+      const la3 = (await a.from("lessons").select("ends_on, auto_extend").eq("id", lessonA.id).single()).data;
+      check("終了日が入り、自動延長は止まる", la3?.ends_on === plusD(7 + 13) && la3?.auto_extend === false, JSON.stringify(la3));
+
+      r = await mk({ course: "__T_X__", start_time: "12:00", end_time: "13:00", parking: 0 }, false, 14);
+      const lessonX = (await a.from("lessons").select("id").eq("course", "__T_X__")).data?.[0]?.id;
+      const countX = async () => (await a.from("reservations").select("id", { count: "exact", head: true }).eq("lesson_id", lessonX).is("deleted_at", null)).count;
+      check("短い期間（2週先まで）で登録すると仮押さえは3件", !r.error && (await countX()) === 3, desc(r));
+      r = await a.rpc("extend_lesson_holds", { p_lesson: lessonX });
+      check("仮押さえの延長：作れなかった日はない", !r.error && (r.data ?? []).length === 0, desc(r));
+      check("1年先まで延びる（開始日から365日後まで毎週 = 53件）", (await countX()) === 53, String(await countX()));
+      await a.rpc("extend_lesson_holds", { p_lesson: lessonX });
+      check("もう一度呼んでも増えない（足りない分だけ作る）", (await countX()) === 53);
+
+      // 設定
+      r = await a.from("shop_settings").update({ lesson_buffer_min: 20 }).eq("id", 1).select();
+      check("前後の余白は15分単位だけ (23514)", r.error?.code === "23514", desc(r));
+      r = await a.from("shop_settings").update({ parking_limit: 51 }).eq("id", 1).select();
+      check("駐車場の上限は50台まで (23514)", r.error?.code === "23514", desc(r));
+      r = await sb.from("shop_settings").select("parking_limit");
+      check("一般の人は駐車場の設定を読めない", denied(r), desc(r));
     }
     r = await a.from("admins").insert({ user_id: "00000000-0000-0000-0000-000000000000" });
     check("管理者でも API から管理者を追加できない（SQL Editor のみ）", !!r.error, desc(r));
