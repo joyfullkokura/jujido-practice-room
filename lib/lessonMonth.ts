@@ -2,7 +2,7 @@
 import { describe, type LessonRow, type ReservationRow } from "./admin";
 import type { Status } from "./booking";
 
-/** 来月分の確定を促し始める日（毎月この日から。前月末に決まる運用なので少し早めから） */
+/** 来月分の確定を促し始める日の既定値（毎月この日から。設定 shop_settings.lesson_warn_from_day で変えられる） */
 export const WARN_FROM_DAY = 20;
 
 export type Session = { id: number; date: string; start: number; end: number; status: Status; moved: boolean; roomId: number; row: ReservationRow };
@@ -29,11 +29,11 @@ export const unconfirmed = (ss: Session[]) => ss.some((s) => s.status === "tenta
 
 export type Attention = { lessonId: number; month: string; count: number; plan: number };
 
-/** 「チェックの外し忘れ」：今月（と、毎月20日からは来月）で、未確定のまま、回数がプランと合わない定期レッスン */
-export function attention(lessons: LessonRow[], rows: ReservationRow[], today: string): Attention[] {
+/** 「チェックの外し忘れ」：今月（と、毎月 warnFromDay 日（既定20日）からは来月）で、未確定のまま、回数がプランと合わない定期レッスン */
+export function attention(lessons: LessonRow[], rows: ReservationRow[], today: string, warnFromDay: number = WARN_FROM_DAY): Attention[] {
   const month = today.slice(0, 7);
   const months = [month];
-  if (Number(today.slice(8, 10)) >= WARN_FROM_DAY) months.push(shift(month, 1));
+  if (Number(today.slice(8, 10)) >= warnFromDay) months.push(shift(month, 1));
   const out: Attention[] = [];
   for (const l of lessons) {
     if (!l.plan_count) continue;

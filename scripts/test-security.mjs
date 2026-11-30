@@ -913,6 +913,34 @@ if (!has004) {
         r = await a.rpc("unmove_lesson_session", { p_reservation: row1.id });
         check("臨時変更していない回は「元に戻す」できない", r.error?.code === "P0001", desc(r));
       }
+
+      // ───────── 警告を出し始める日（migration 014） ─────────
+      const probe14 = await a.from("shop_settings").select("lesson_warn_from_day").eq("id", 1).single();
+      if (probe14.error) {
+        console.log("\n⚠ migration 014 が未実行のため、警告を出し始める日のテストはスキップ");
+      } else {
+        console.log("--- 警告を出し始める日（migration 014）");
+        const w0 = probe14.data.lesson_warn_from_day;
+        r = await sb.from("shop_settings").select("lesson_warn_from_day");
+        check("一般の人は警告を出し始める日の設定を読めない", denied(r), desc(r));
+        const { c: u8 } = await login(env.TEST_USER_EMAIL, env.TEST_USER_PASSWORD);
+        if ((await u8.rpc("is_admin")).data === false) {
+          r = await u8.from("shop_settings").update({ lesson_warn_from_day: 5 }).eq("id", 1).select();
+          check("管理者でないユーザーは変えられない", denied(r), desc(r));
+        }
+        await u8.auth.signOut();
+        for (const bad of [0, 29]) {
+          r = await a.from("shop_settings").update({ lesson_warn_from_day: bad }).eq("id", 1).select();
+          check(`${bad}日は拒否（1〜28日だけ）(23514)`, r.error?.code === "23514", desc(r));
+        }
+        try {
+          r = await a.from("shop_settings").update({ lesson_warn_from_day: 15 }).eq("id", 1).select("lesson_warn_from_day");
+          check("管理者は 1〜28日の間で変えられる（15日）", r.data?.[0]?.lesson_warn_from_day === 15, desc(r));
+        } finally {
+          await a.from("shop_settings").update({ lesson_warn_from_day: w0 }).eq("id", 1);
+        }
+        check("テストのあと、設定は元の値に戻っている", (await a.from("shop_settings").select("lesson_warn_from_day").eq("id", 1).single()).data?.lesson_warn_from_day === w0);
+      }
     }
     r = await a.from("admins").insert({ user_id: "00000000-0000-0000-0000-000000000000" });
     check("管理者でも API から管理者を追加できない（SQL Editor のみ）", !!r.error, desc(r));

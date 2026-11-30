@@ -1,7 +1,7 @@
 // 画面の動作テスト（ドラッグ選択・時刻リストの絞り込み）。サンプルデータを使い、DB には触れない
 //   npm run dev を起動した状態で: node scripts/test-ui.mjs [URL]
 import { chromium, devices } from "playwright";
-import { openAdmin } from "./mock-admin.mjs";
+import { openAdmin, SHOP } from "./mock-admin.mjs";
 
 const url = process.argv[2] ?? "http://localhost:3000";
 const DAY = "2026-11-27";
@@ -701,13 +701,18 @@ async function trackPoint(page, room, time) {
   await page.waitForTimeout(300);
   check("前後の余白30分・駐車場の上限9台・案内の切り替え4台が出る",
     await page.getByLabel("定期レッスンの前後の余白（分）").inputValue() === "30" && await page.getByLabel("駐車場の上限（台）").inputValue() === "9"
-    && await page.getByLabel("一般画面で「利用できません」に切り替える台数").inputValue() === "4");
+    && await page.getByLabel("一般画面で「利用できません」に切り替える台数").inputValue() === "4"
+    && await page.getByLabel("来月分の「チェックの外し忘れ」を出し始める日（毎月）").inputValue() === "20");
   await page.getByLabel("駐車場の上限（台）").fill("8");
   await page.getByLabel("定期レッスンの前後の余白（分）").fill("45");
+  await page.getByLabel("来月分の「チェックの外し忘れ」を出し始める日（毎月）").fill("25");
   req = page.waitForRequest((r) => /shop_settings/.test(r.url()) && r.method() === "PATCH");
   await page.getByRole("button", { name: "保存", exact: true }).click();
   const st = (await req).postDataJSON();
-  check("設定を保存できる（余白45分・上限8台）", st.lesson_buffer_min === 45 && st.parking_limit === 8 && st.parking_notice_threshold === 4, JSON.stringify(st));
+  check("設定を保存できる（余白45分・上限8台・警告は毎月25日から）", st.lesson_buffer_min === 45 && st.parking_limit === 8 && st.parking_notice_threshold === 4 && st.lesson_warn_from_day === 25, JSON.stringify(st));
+  await page.getByLabel("来月分の「チェックの外し忘れ」を出し始める日（毎月）").fill("29");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  check("警告を出し始める日は 1〜28 日だけ", await page.getByText("1〜28 日の間にしてください").count() === 1);
   await ctx.close();
 }
 
@@ -798,6 +803,21 @@ async function trackPoint(page, room, time) {
   await dlg.getByRole("button", { name: "この1回を臨時変更…" }).click();
   await page.waitForTimeout(400);
   check("押すと臨時変更の画面に切り替わる（生徒 12）", await dlg.getByText("臨時変更（この1回だけ）").count() === 1 && await dlg.getByRole("heading", { name: "生徒 12" }).count() === 1);
+  await ctx.close();
+}
+{
+  // 警告を出し始める日が設定で変わる：今日は 11/27。毎月28日からにすると、来月（12月）分の警告はまだ出ない
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url, { shop: { ...SHOP, lesson_warn_from_day: 28 } });
+  console.log("--- 管理画面：警告を出し始める日（設定）");
+  await page.waitForTimeout(600);
+  check("毎月28日からの設定なら、27日の時点で来月分の警告は出ない（赤い印もなし）",
+    await page.getByRole("banner").getByRole("button", { name: "定期レッスン", exact: true }).locator("i").count() === 0);
+  await page.getByRole("banner").getByRole("button", { name: "定期レッスン", exact: true }).click();
+  await page.waitForTimeout(400);
+  check("「チェックの外し忘れがあります」も出ない", await page.getByTestId("attention").count() === 0);
   await ctx.close();
 }
 {

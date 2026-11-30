@@ -78,10 +78,12 @@ export const fetchLessons = () =>
   supabase.from("lessons").select(LESSON_COLS).order("weekday").order("start_time").order("id").returns<LessonRow[]>();
 
 /** 定期レッスンの前後の余白・駐車場の設定 */
-export type LessonSettings = { lesson_buffer_min: number; parking_limit: number; parking_notice_threshold: number };
-export const DEFAULT_LESSON_SETTINGS: LessonSettings = { lesson_buffer_min: 30, parking_limit: 9, parking_notice_threshold: 4 };
+export type LessonSettings = { lesson_buffer_min: number; parking_limit: number; parking_notice_threshold: number; lesson_warn_from_day: number };
+export const DEFAULT_LESSON_SETTINGS: LessonSettings = { lesson_buffer_min: 30, parking_limit: 9, parking_notice_threshold: 4, lesson_warn_from_day: 20 };
 export async function fetchLessonSettings(): Promise<LessonSettings> {
-  const { data } = await supabase.from("shop_settings").select("lesson_buffer_min, parking_limit, parking_notice_threshold").eq("id", 1).maybeSingle();
+  let { data, error } = await supabase.from("shop_settings").select("lesson_buffer_min, parking_limit, parking_notice_threshold, lesson_warn_from_day").eq("id", 1).maybeSingle();
+  // migration 014 の前は lesson_warn_from_day の列がない：ほかの設定だけ読む
+  if (error) ({ data } = await supabase.from("shop_settings").select("lesson_buffer_min, parking_limit, parking_notice_threshold").eq("id", 1).maybeSingle());
   return { ...DEFAULT_LESSON_SETTINGS, ...(data ?? {}) };
 }
 

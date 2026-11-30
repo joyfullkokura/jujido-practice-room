@@ -65,7 +65,7 @@ const series = (b) => {
   }
   return out;
 };
-export const SHOP = { analysis_open: "09:00:00", analysis_close: "21:00:00", lesson_buffer_min: 30, parking_limit: 9, parking_notice_threshold: 4 };
+export const SHOP = { analysis_open: "09:00:00", analysis_close: "21:00:00", lesson_buffer_min: 30, parking_limit: 9, parking_notice_threshold: 4, lesson_warn_from_day: 20 };
 
 // 講師マスタ・定期レッスン（migration 012）
 export const TEACHERS = [
@@ -118,7 +118,7 @@ export const SESSIONS = [
 export const CLOSURES = [{ id: 1, room_id: null, start_at: t("20:00"), end_at: t("21:00"), reason: "店の都合" }];
 
 /** ログイン済みの管理者として /admin を開く */
-export async function openAdmin(page, url, { rooms = ROOMS, reservations = RESERVATIONS, closures = CLOSURES, hours = [] } = {}) {
+export async function openAdmin(page, url, { rooms = ROOMS, reservations = RESERVATIONS, closures = CLOSURES, hours = [], shop = SHOP } = {}) {
   await page.route(/\/auth\/v1\/token/, (r) => r.fulfill({ json: session }));
   await page.route(/\/auth\/v1\/user/, (r) => r.fulfill({ json: session.user }));
   await page.route(/\/rest\/v1\/rpc\/is_admin/, (r) => r.fulfill({ json: true }));
@@ -134,7 +134,7 @@ export async function openAdmin(page, url, { rooms = ROOMS, reservations = RESER
   await page.route(/\/rest\/v1\/rpc\/update_lesson/, (r) => r.fulfill({ status: 204, body: "" }));
   await page.route(/\/rest\/v1\/rpc\/end_lesson/, (r) => r.fulfill({ json: 12 }));
   await page.route(/\/rest\/v1\/rpc\/extend_lesson_holds/, (r) => r.fulfill({ json: EXTEND_SKIPPED }));
-  await page.route(/\/rest\/v1\/shop_settings/, (r) => r.request().method() === "GET" ? r.fulfill({ json: SHOP }) : r.fulfill({ status: 204 }));
+  await page.route(/\/rest\/v1\/shop_settings/, (r) => r.request().method() === "GET" ? r.fulfill({ json: shop }) : r.fulfill({ status: 204 }));
   await page.route(/\/rest\/v1\/audit_log/, (r) => r.fulfill({ json: AUDIT }));
   await page.route(/\/rest\/v1\/price_settings/, (r) => r.fulfill({ json: SETTINGS }));
   await page.route(/\/rest\/v1\/rooms/, (r) => r.fulfill({ json: rooms }));
