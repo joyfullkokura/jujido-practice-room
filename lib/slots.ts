@@ -7,8 +7,8 @@ export const MAX_LEN = 180;
 /** 予約できない時間帯 */
 export type Busy = {
   start: number; end: number;
-  /** booked=予約済 closed=予約不可枠 hours=営業時間外 past=過ぎた時間 */
-  kind: "booked" | "closed" | "hours" | "past";
+  /** booked=予約済 closed=予約不可枠 hours=営業時間外 past=過ぎた時間 buffer=定期レッスンの前後の余白 */
+  kind: "booked" | "closed" | "hours" | "past" | "buffer";
   label?: string;
   /** 管理画面用：予約ID・表示する名前など */
   id?: number;
@@ -24,10 +24,13 @@ export function busyList(opts: {
   hours: { open: number; close: number } | null;
   /** これより前は予約できない（過ぎた時間） */
   earliest: number;
+  /** 定期レッスンの前後の余白（一般の画面だけ。選べない） */
+  buffers?: { start: number; end: number }[];
 }): Busy[] {
   const out: Busy[] = [
     ...opts.booked.map((b) => ({ ...b, kind: "booked" as const })),
     ...(opts.closed ?? []).map((c) => ({ ...c, kind: "closed" as const })),
+    ...(opts.buffers ?? []).map((b) => ({ ...b, kind: "buffer" as const })),
   ];
   if (!opts.hours) out.push({ start: 0, end: 24 * 60, kind: "hours" });
   else {

@@ -941,6 +941,101 @@ if (!has004) {
         }
         check("テストのあと、設定は元の値に戻っている", (await a.from("shop_settings").select("lesson_warn_from_day").eq("id", 1).single()).data?.lesson_warn_from_day === w0);
       }
+
+      // ───────── 定期レッスンの前後の余白・駐車場の案内（migration 015） ─────────
+      const info15 = (from, to) => sb.rpc("public_lesson_info", { p_from: from, p_to: to });
+      const probe15 = await info15(d1, d1);
+      const third15 = rooms[2]?.id, th15 = S0.parking_notice_threshold, pW = th15 + 1;
+      if (probe15.error?.code === "PGRST202") {
+        console.log("\n⚠ migration 015 が未実行のため、定期レッスンの前後の余白・駐車場の案内のテストはスキップ");
+      } else if (!third15 || pW > lim || S0.lesson_buffer_min <= 0 || openM > 10 * 60 || closeM < 13 * 60) {
+        console.log("\n⚠ 3つ目の公開の部屋・設定・営業時間の条件が合わないため、前後の余白のテストはスキップ");
+      } else {
+        console.log("--- 定期レッスンの前後の余白・駐車場の案内（migration 015）");
+        const buf = S0.lesson_buffer_min;
+        const hmI = (iso) => new Date(Date.parse(iso) + 9 * 3600e3).toISOString().slice(11, 16);
+        const jdI = (iso) => new Date(Date.parse(iso) + 9 * 3600e3).toISOString().slice(0, 10);
+        const dA = d1, dB = plusD(14), dC = plusD(21);   // 定期 W の3日（d1・d1+7 は plusD(7)・plusD(14)、最後が plusD(21)）
+        const bk = (s, e, d = dA, room = third15) => sb.rpc("create_reservation", { p_room_id: room, p_start_at: at(s, d), p_end_at: at(e, d), p_name: "__TEST__" });
+        const winFrom = hmm(660 - buf), winTo = hmm(720 + buf);
+
+        r = await mk({ course: "__T_W__", room_id: third15, start_time: "11:00", end_time: "12:00", parking: pW }, false, 14);
+        const lessonW = (await a.from("lessons").select("id").eq("course", "__T_W__")).data?.[0]?.id;
+        check(`駐車場つきの定期（3つ目の部屋・11:00〜12:00・${pW}台）が登録できる`, !r.error && !!lessonW, desc(r));
+
+        // 一般の人が読める内容
+        r = await info15(dA, dA);
+        const rowsI = r.data ?? [];
+        check("一般の人は時間帯だけを読める（列は kind・room_id・start_at・end_at だけ。名前・講師・台数は出ない）",
+          !r.error && rowsI.length > 0 && rowsI.every((x) => Object.keys(x).sort().join(",") === "end_at,kind,room_id,start_at"), desc(r));
+        const bufRows = rowsI.filter((x) => x.kind === "buffer" && x.room_id === third15);
+        check(`余白の帯：レッスンの前（${winFrom}〜11:00）と後（12:00〜${winTo}）`, bufRows.length === 2
+          && bufRows.some((x) => hmI(x.start_at) === winFrom && hmI(x.end_at) === "11:00") && bufRows.some((x) => hmI(x.start_at) === "12:00" && hmI(x.end_at) === winTo),
+          bufRows.map((x) => `${hmI(x.start_at)}-${hmI(x.end_at)}`).join(" "));
+        check(`駐車場が利用できない時間帯：前後の余白を含む（${winFrom}〜${winTo}）。台数そのものは返らない`,
+          rowsI.some((x) => x.kind === "parking_busy" && x.room_id === null && hmI(x.start_at) === winFrom && hmI(x.end_at) === winTo));
+        r = await a.from("rooms").insert({ name: "__TEST__", color: "#6b6b6b", is_public: false, sort_order: 999 }).select("id");
+        const privRoom = r.data?.[0]?.id;
+        await mk({ course: "__T_PV__", room_id: privRoom, start_time: "11:00", end_time: "12:00", parking: 0 }, false, 14);
+        r = await info15(dA, dA);
+        check("非公開の部屋の余白は出ない", !!privRoom && !(r.data ?? []).some((x) => x.room_id === privRoom), desc(r));
+        r = await info15(dA, plusD(7 + 40));
+        check("日付の範囲は31日まで", r.error?.code === "P0001", desc(r));
+
+        // 一般の予約：余白は拒否、レッスンそのものは今までどおり重複エラー、外側は予約できる
+        r = await bk("10:30", "11:00");
+        check("余白（レッスンの前）にかかる一般の予約は拒否（準備のため予約できません）", r.error?.code === "P0001" && /準備/.test(r.error.message), desc(r));
+        r = await bk("12:00", "12:30");
+        check("余白（レッスンの後）にかかる一般の予約は拒否", r.error?.code === "P0001" && /準備/.test(r.error.message), desc(r));
+        r = await bk("11:30", "12:30");
+        check("レッスンそのものと重なる予約は、今までどおり重複 (23P01)", r.error?.code === "23P01", desc(r));
+        const outB = 660 - buf - 30, outA = 720 + buf;
+        if (outB >= openM) {
+          r = await bk(hmm(outB), hmm(outB + 30));
+          check(`余白の外（前：${hmm(outB)}〜${hmm(outB + 30)}）は予約できる`, !r.error, desc(r));
+        }
+        if (outA + 30 <= closeM) {
+          r = await bk(hmm(outA), hmm(outA + 30));
+          check(`余白の外（後：${hmm(outA)}〜${hmm(outA + 30)}）は予約できる`, !r.error, desc(r));
+        }
+        r = await bk("10:30", "11:00", plusD(28), third15);
+        check("定期のない日の同じ時間は予約できる（余白は定期のある日だけ）", !r.error, desc(r));
+
+        // 管理者は詰めて入れられる
+        r = await a.from("reservations").insert({ room_id: third15, name: "__TEST__", start_at: at("10:30", dC), end_at: at("11:00", dC) });
+        check("管理者の登録は余白を空けずに詰めて入れられる", !r.error, desc(r));
+
+        // 設定：余白0分
+        try {
+          await a.from("shop_settings").update({ lesson_buffer_min: 0 }).eq("id", 1);
+          r = await info15(dB, dB);
+          check("余白を0分にすると、余白の帯は出ない", !(r.data ?? []).some((x) => x.kind === "buffer" && x.room_id === third15), desc(r));
+          check("駐車場の時間帯も余白なしの 11:00〜12:00 になる", (r.data ?? []).some((x) => x.kind === "parking_busy" && hmI(x.start_at) === "11:00" && hmI(x.end_at) === "12:00"));
+          r = await bk("10:30", "11:00", dB);
+          check("余白を0分にすると、レッスンの直前でも一般の予約が入る", !r.error, desc(r));
+        } finally {
+          await a.from("shop_settings").update({ lesson_buffer_min: buf }).eq("id", 1);
+        }
+        // 設定：案内の切り替え台数
+        try {
+          await a.from("shop_settings").update({ parking_notice_threshold: pW }).eq("id", 1);
+          r = await info15(dA, dA);
+          check(`切り替え台数を${pW}台にすると、${pW}台ちょうどの時間帯は「利用できない」に出ない（超えたときだけ）`,
+            !(r.data ?? []).some((x) => x.kind === "parking_busy" && hmI(x.end_at) > winFrom && hmI(x.start_at) < winTo), desc(r));
+        } finally {
+          await a.from("shop_settings").update({ parking_notice_threshold: th15 }).eq("id", 1);
+        }
+        check("テストのあと、余白・切り替え台数の設定は元の値に戻っている",
+          JSON.stringify((await a.from("shop_settings").select("lesson_buffer_min, parking_notice_threshold").eq("id", 1).single()).data) === JSON.stringify({ lesson_buffer_min: buf, parking_notice_threshold: th15 }));
+
+        // 開放した日は余白も駐車場の時間帯も出ない
+        const wLast = ((await a.from("reservations").select("id, start_at").eq("lesson_id", lessonW)).data ?? []).find((x) => jdI(x.start_at) === dC);
+        r = await a.from("reservations").update({ status: "released" }).eq("id", wLast?.id).select("status");
+        const rel = await info15(dC, dC);
+        check("開放した日は、余白も駐車場が利用できない時間帯も出ない", !r.error && !(rel.data ?? []).some((x) => (x.kind === "buffer" && x.room_id === third15)
+          || (x.kind === "parking_busy" && hmI(x.end_at) > winFrom && hmI(x.start_at) < winTo)), desc(rel));
+      }
+
     }
     r = await a.from("admins").insert({ user_id: "00000000-0000-0000-0000-000000000000" });
     check("管理者でも API から管理者を追加できない（SQL Editor のみ）", !!r.error, desc(r));

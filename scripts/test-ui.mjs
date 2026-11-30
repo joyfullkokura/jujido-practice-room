@@ -27,9 +27,17 @@ const hm = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
 const M = (s) => { const [a, b] = s.split(":").map(Number); return a * 60 + b; };
 
 const browser = await chromium.launch();
+// 定期レッスンの前後の余白（部屋B 19:30〜20:00）と、駐車場が利用できない時間帯（18:30〜19:30）。DB の public_lesson_info の返り値と同じ形
+const LESSON_INFO = [
+  { kind: "buffer", room_id: 2, start_at: t("19:30"), end_at: t("20:00") },
+  { kind: "parking_busy", room_id: null, start_at: t("18:30"), end_at: t("19:30") },
+];
+const BUSY_MSG = "駐車場は混雑している可能性が高いため利用できません。";
+const LINE_MSG = "駐車場は定期レッスンが優先となりますので事前にLINEでお問い合わせください。";
+
 /** 一般の料金（税込）：有料の設定なら 1時間 1,000円＋税。PRICE_ON=false で「無料の設定」（null が返る） */
 let PRICE_ON = true;
-async function open(ctxOpts, path = "/", now = NOW) {
+async function open(ctxOpts, path = "/", now = NOW, info = LESSON_INFO) {
   const ctx = await browser.newContext({ ...ctxOpts, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
   const page = await ctx.newPage();
   await page.clock.setFixedTime(new Date(now));
@@ -40,6 +48,8 @@ async function open(ctxOpts, path = "/", now = NOW) {
     r.fulfill({ json: PRICE_ON ? net + Math.round(net * 0.1) : null });
   });
   await page.route(/\/rest\/v1\/rpc\/create_reservation/, (r) => r.fulfill({ json: 123 }));
+  await page.route(/\/rest\/v1\/rpc\/public_lesson_info/, (r) => info === null
+    ? r.fulfill({ status: 404, json: { code: "PGRST202", message: "Could not find the function" } }) : r.fulfill({ json: info }));
   await page.route(/\/rest\/v1\/rooms/, (r) => r.fulfill({ json: ROOMS }));
   await page.route(/\/rest\/v1\/booked_slots/, (r) => r.fulfill({ json: SLOTS }));
   await page.route(/\/rest\/v1\/closures/, (r) => r.fulfill({ json: CLOSURES }));
@@ -172,6 +182,52 @@ async function pubPoint(page, room, time, open = PUB_OPEN) {
   await page.getByRole("button", { name: "今日", exact: true }).click();
   await page.waitForTimeout(400);
   check("「今日」で戻る", await page.getByLabel("日付").inputValue() === DAY);
+  await ctx.close();
+}
+{
+  // 定期レッスンの前後の余白（グレーで選べない）と、駐車場の案内
+  const { ctx, page } = await open({ viewport: { width: 1366, height: 900 } });
+  console.log("--- 一般の画面：定期レッスンの前後の余白・駐車場の案内");
+  const notice = (await page.getByTestId("parking-notice").textContent().catch(() => "")) ?? "";
+  check("駐車場が利用できない時間帯（18:30〜19:30）と、その案内が出る", notice.includes("18:30〜19:30") && notice.includes(BUSY_MSG), notice);
+  check("もう1つの案内（LINEでお問い合わせください）も出る", notice.includes(LINE_MSG));
+  let p = await pubPoint(page, 2, "19:40");
+  await page.mouse.click(p.x, p.y);
+  await page.waitForTimeout(400);
+  check("定期レッスンの前後の余白（19:30〜20:00）は押してもフォームが開かない", await page.locator('[role="dialog"]').count() === 0);
+  const a = await pubPoint(page, 2, "19:15");
+  const b = { x: a.x + (M("20:45") - M("19:15")) * TPX, y: a.y };
+  await page.mouse.move(a.x, a.y); await page.mouse.down();
+  for (let i = 1; i <= 8; i++) { await page.mouse.move(a.x + ((b.x - a.x) * i) / 8, a.y); await page.waitForTimeout(16); }
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  let s = await sheetTimes(page).catch(() => null);
+  check("余白にかかるなぞり 19:15→20:45 は、余白の手前（19:30）で止まる → 19:00〜19:30", s?.start === "19:00" && s?.end === "19:30", s ? `${s.start}〜${s.end}` : "フォームが開かない");
+  check("その時間は駐車場の利用できない時間帯にかかるので、フォームに「利用できません」と出る",
+    ((await page.getByTestId("parking-msg").textContent().catch(() => "")) ?? "") === BUSY_MSG);
+  await closeSheet(page);
+  p = await pubPoint(page, 1, "12:45");
+  await page.mouse.click(p.x, p.y);
+  await page.waitForTimeout(400);
+  check("かからない時間（12:45〜）のフォームには「LINEでお問い合わせください」と出る", ((await page.getByTestId("parking-msg").textContent().catch(() => "")) ?? "") === LINE_MSG);
+  await page.getByLabel("開始時刻").selectOption(String(M("19:00")));
+  await page.waitForTimeout(150);
+  check("時間を 19:00 に変えると、案内も「利用できません」に切り替わる", ((await page.getByTestId("parking-msg").textContent().catch(() => "")) ?? "") === BUSY_MSG);
+  check("フォームに駐車場を選ぶ欄はない（名前・学校名・人数・時間だけ）", await page.getByRole("dialog").getByText("駐車場").count() === 1);
+  await closeSheet(page);
+  await ctx.close();
+}
+{
+  // 余白・駐車場の情報が読めないとき（migration 015 の前など）：何も出さず、今までどおり予約できる
+  const { ctx, page } = await open({ viewport: { width: 1366, height: 900 } }, "/", NOW, null);
+  console.log("--- 一般の画面：余白・駐車場の情報が読めないとき");
+  check("駐車場の案内は出ない", await page.getByTestId("parking-notice").count() === 0);
+  const p = await pubPoint(page, 2, "19:40");
+  await page.mouse.click(p.x, p.y);
+  await page.waitForTimeout(400);
+  const s = await sheetTimes(page).catch(() => null);
+  check("余白もないので、今までどおり選べる（19:30〜20:00）", s?.start === "19:30" && s?.end === "20:00", s ? `${s.start}〜${s.end}` : "フォームが開かない");
+  check("フォームにも駐車場の案内は出ない", await page.getByTestId("parking-msg").count() === 0);
   await ctx.close();
 }
 {

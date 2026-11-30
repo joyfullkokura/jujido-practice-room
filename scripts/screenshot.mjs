@@ -42,6 +42,12 @@ for (const tg of targets) {
     await page.route(/\/rest\/v1\/booked_slots/, (r) => r.fulfill({ json: mockSlots(today) }));
     await page.route(/\/rest\/v1\/closures/, (r) => r.fulfill({ json: [] }));
     await page.route(/\/rest\/v1\/business_hours/, (r) => r.fulfill({ json: [] }));
+    // 定期レッスンの前後の余白（M-3 の 13:00〜16:00 のレッスンの前後30分）と、駐車場が利用できない時間帯
+    await page.route(/\/rest\/v1\/rpc\/public_lesson_info/, (r) => r.fulfill({ json: [
+      { kind: "buffer", room_id: 2, start_at: t(today, "12:30"), end_at: t(today, "13:00") },
+      { kind: "buffer", room_id: 2, start_at: t(today, "16:00"), end_at: t(today, "16:30") },
+      { kind: "parking_busy", room_id: null, start_at: t(today, "12:30"), end_at: t(today, "16:30") },
+    ] }));
     await page.route(/\/rest\/v1\/rpc\/public_quote/, (r) => {
       const b = r.request().postDataJSON(), h = (Date.parse(b.p_end_at) - Date.parse(b.p_start_at)) / 3600e3;
       r.fulfill({ json: Math.round(1100 * h) });
