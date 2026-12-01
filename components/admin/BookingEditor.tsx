@@ -4,7 +4,8 @@ import { supabase } from "@/lib/supabase";
 import { addDays, fmtDate, fromISO, nowJST, toISO } from "@/lib/date";
 import { fmtLen, fmtMin } from "@/lib/types";
 import { CATEGORIES, CATEGORY_KEYS, PAYMENTS, PAYMENT_KEYS, STATUSES, STATUS_KEYS, defaultPayment, isActive, type Category, type Payment, type Status } from "@/lib/booking";
-import { describe, explain, fetchHallExtras, fmtStamp, quotePrice, sourceLabel, yen, type HallExtra, type Quote, type ReservationRow, type RoomRow } from "@/lib/admin";
+import { DEFAULT_LESSON_SETTINGS, describe, explain, fetchHallExtras, fetchLessonSettings, fmtStamp, quotePrice, sourceLabel, yen, type HallExtra, type LessonSettings, type Quote, type ReservationRow, type RoomRow } from "@/lib/admin";
+import { countsParking, parkingPeak, parkingRuns } from "@/lib/shopRow";
 import BottomSheet from "@/components/BottomSheet";
 import TeacherSelect from "@/components/admin/TeacherSelect";
 import type { MoveTarget } from "@/components/admin/MoveSessionSheet";
@@ -16,6 +17,8 @@ export type Draft = {
   category: Category; name: string; school: string; teacher: string; course: string; people: number;
   contact: string; staff: string; note: string; payment: Payment; status: Status;
   extras: string[]; discount: number; price_override: number | null;
+  /** 駐車場の台数（区分が通常レッスンのときだけ。定期レッスンの回は「定期レッスン」のタブで設定） */
+  parking: number;
   source?: string | null; created_at?: string; series_id?: string | null; lesson_id?: number | null;
   /** 臨時変更した回の元の日時・部屋 */
   moved_from?: string | null; moved_from_room?: number | null;
@@ -24,14 +27,14 @@ export type Draft = {
 export function newDraft(p: { date: string; room_id: number; start: number; end: number; staff: string } & Partial<Draft>): Draft {
   const category = p.category ?? "lesson";
   return { category, name: "", school: "", teacher: "", course: "", people: 1, contact: "", note: "",
-    payment: defaultPayment(category), status: "confirmed", extras: [], discount: 0, price_override: null, ...p };
+    payment: defaultPayment(category), status: "confirmed", extras: [], discount: 0, price_override: null, parking: 0, ...p };
 }
 export function draftOf(r: ReservationRow): Draft {
   const d = describe(r);
   return { id: r.id, date: d.date, room_id: r.room_id, start: d.start, end: d.end, category: r.category, name: r.name,
     school: r.school ?? "", teacher: r.teacher ?? "", course: r.course ?? "", people: r.people, contact: r.contact ?? "",
     staff: r.staff ?? "", note: r.note ?? "", payment: r.payment, status: r.status, extras: r.extras ?? [], discount: r.discount,
-    price_override: r.price_override, source: r.source, created_at: r.created_at, series_id: r.series_id, lesson_id: r.lesson_id,
+    price_override: r.price_override, parking: r.parking ?? 0, source: r.source, created_at: r.created_at, series_id: r.series_id, lesson_id: r.lesson_id,
     moved_from: r.moved_from, moved_from_room: r.moved_from_room };
 }
 
@@ -90,6 +93,21 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
   const cl = closedOf(d.room_id, d.date).filter((c) => c.start < d.end && d.start < c.end);
   if (cl.length) warnings.push(`予約不可枠（${cl.map((c) => c.label ?? "予約不可").join("・")}）にかかっています。`);
   if (room && d.people > (room.capacity ?? Infinity)) warnings.push(`定員（${room.capacity}人）を超えています。`);
+  // 駐車場：この予約（前後の余白を含む）と重なる、定期レッスン・通常レッスンの台数の合計が上限を超えるか（日をまたぐ変更は見ない）
+  const [cfg, setCfg] = useState<LessonSettings>(DEFAULT_LESSON_SETTINGS);
+  useEffect(() => { fetchLessonSettings().then(setCfg); }, []);
+  const ownParking = d.category === "lesson" && !d.lesson_id;
+  const parkingOver = useMemo(() => {
+    if (!ownParking || d.parking <= 0 || d.status === "cancelled" || d.date !== initial.date) return null;
+    const buf = cfg.lesson_buffer_min;
+    const runs = parkingRuns(others.filter((o) => o.id !== d.id && countsParking(o)).map((o) => {
+      const x = describe(o);
+      return { start: Math.max(0, x.start - buf), end: Math.min(24 * 60, x.end + buf), cars: o.parking };
+    }), []);
+    const peak = parkingPeak(runs, Math.max(0, d.start - buf), Math.min(24 * 60, d.end + buf));
+    return peak + d.parking > cfg.parking_limit ? peak : null;
+  }, [ownParking, d.parking, d.status, d.date, d.start, d.end, d.id, others, cfg, initial.date]);
+
   const conflicts = d.status === "cancelled" ? [] : others.filter((o) => o.id !== d.id && o.room_id === d.room_id && isActive(o)
     && (() => { const x = describe(o); return x.date === d.date && x.start < d.end && d.start < x.end; })());
 
@@ -112,7 +130,10 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
     if (repeat) return runSeries(true);
     if (conflicts.length) return setError("ほかの予約と重なっています。時間か部屋を変えてください。");
     if (warnings.length && !confirm(`${warnings.join("\n")}\n\nこのまま登録しますか？`)) return;
-    const body = { room_id: d.room_id, start_at: toISO(d.date, d.start), end_at: toISO(d.date, d.end), ...fields() };
+    if (parkingOver != null) return setError(`駐車場が上限（${cfg.parking_limit}台）を超えます。この時間の定期レッスン・通常レッスンの台数は最大 ${parkingOver}台です。台数か時間を変えてください。`);
+    // 台数は通常レッスン（単発）だけ。ほかの区分は 0。定期レッスンの回は「定期レッスン」のタブで設定するので触らない
+    const body = { room_id: d.room_id, start_at: toISO(d.date, d.start), end_at: toISO(d.date, d.end), ...fields(),
+      ...(d.lesson_id ? {} : { parking: d.category === "lesson" ? Math.max(0, Math.round(d.parking || 0)) : 0 }) };
     setSaving(true);
     const { error } = isNew
       ? await supabase.from("reservations").insert({ ...body, source: "admin" })
@@ -254,6 +275,14 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
               onChange={(e) => set({ people: Number(e.target.value) })} className={`${inputCls} tabular-nums`} />
           </Field>
           <Field label="受付担当">{text("staff", 40)}</Field>
+          {d.category === "lesson" && (d.lesson_id ? (
+            <p className="col-span-2 self-end pb-2 text-sm">駐車場 <b className="tabular-nums">{d.parking}台</b><span className="block text-xs text-neutral-500">定期レッスンのタブで設定します</span></p>
+          ) : (
+            <Field label="駐車場の台数" hint={`前後${cfg.lesson_buffer_min}分も含めて、駐車場の合計が上限（${cfg.parking_limit}台）を超える登録はできません`}>
+              <input aria-label="駐車場の台数" type="number" min={0} max={20} inputMode="numeric" value={d.parking}
+                onChange={(e) => set({ parking: Math.min(20, Math.max(0, Number(e.target.value) || 0)) })} className={`${inputCls} tabular-nums`} />
+            </Field>
+          ))}
           <Field label="連絡先（任意・管理者のみ閲覧）" className="col-span-2">
             <input value={d.contact} maxLength={60} inputMode="tel" onChange={(e) => set({ contact: e.target.value })} className={inputCls} />
           </Field>
@@ -311,6 +340,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
 
         <div className="space-y-2">
           {!repeat && warnings.map((w) => <Notice key={w} tone="info">{w}</Notice>)}
+          {parkingOver != null && <Notice>駐車場が上限（{cfg.parking_limit}台）を超えます（この時間の定期レッスン・通常レッスンの台数は最大 {parkingOver}台）。</Notice>}
           {!repeat && conflicts.length > 0 && (
             <Notice>重複：{conflicts.map((o) => `${describe(o).time} ${o.name}`).join("、")}</Notice>
           )}

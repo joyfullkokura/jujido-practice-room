@@ -5,7 +5,7 @@ import { addDays, fmtDate, fromISO, nowJST } from "@/lib/date";
 import { CATEGORIES, CATEGORY_KEYS, isActive } from "@/lib/booking";
 import { useShopCalendar } from "@/lib/useShopCalendar";
 import { DEFAULT_LESSON_SETTINGS, describe, explain, fetchLessonSettings, fetchReservations, fetchTeachers, fetchWindow, type LessonSettings, type ReservationRow, type RoomRow } from "@/lib/admin";
-import { fetchShopDay, parkingRuns, visitGroups, type AbsenceRow, type VisitRow } from "@/lib/shopRow";
+import { countsParking, fetchShopDay, parkingRuns, visitGroups, type AbsenceRow, type VisitRow } from "@/lib/shopRow";
 import { AbsenceSheet, ROW_H, ShopRowContent, VisitSheet } from "@/components/admin/ShopRow";
 import Timeline, { type TLRow } from "@/components/Timeline";
 import BookingEditor, { draftOf, newDraft, type Draft } from "@/components/admin/BookingEditor";
@@ -57,7 +57,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
 
   // 駐車場の状況：定期レッスン（前後の余白を含む）の台数と、来店予定の車（目安）
   const runs = useMemo(() => parkingRuns(
-    rows.filter((r) => r.lesson_id && r.parking > 0 && r.status !== "cancelled" && r.status !== "released" && !r.deleted_at).map((r) => {
+    rows.filter(countsParking).map((r) => {
       const d = describe(r);
       return { start: Math.max(0, d.start - cfg.lesson_buffer_min), end: Math.min(24 * 60, d.end + cfg.lesson_buffer_min), cars: r.parking };
     }),

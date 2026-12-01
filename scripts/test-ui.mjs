@@ -1014,10 +1014,11 @@ async function trackPoint(page, room, time) {
   check("不在は帯で「扇 不在 13:00〜15:00　外出」", ab === "扇 不在 13:00〜15:00　外出", ab);
   const runs = await row.locator("[data-run]").evaluateAll((els) => els.map((e) => ({ t: e.textContent.trim(), near: e.hasAttribute("data-near"), title: e.getAttribute("title") })));
   const txt = runs.map((r) => r.t).join("|");
-  check("駐車場の帯（「来2」＝来店の車だけ）：15:00〜15:30 は来店2台、15:30〜16:00 は 定期5＋来店1、16:00〜16:30 は5、16:30〜17:30 は9、17:30〜18:30 は4",
-    txt === "来2|5＋1|5|9|4", txt);
-  check("上限（9台）に達する 16:30〜17:30 だけが強調（赤）される", runs.map((r) => r.near).join(",") === "false,false,false,true,false", runs.map((r) => r.near).join(","));
-  check("台数のうち、来店予定の車は「目安」として別に数えられる（定期レッスンの上限判定には入らない）", runs[1].title.includes("定期レッスン 5台＋来店予定 1台") && runs[0].title.includes("定期レッスン 0台＋来店予定 2台"), runs[1].title);
+  check("駐車場の帯（「来2」＝来店の車だけ）：9:30〜12:00 は単発の通常レッスン3台、15:00〜15:30 は来店2台、15:30〜16:00 は 定期5＋来店1、16:00〜16:30 は5、16:30〜17:30 は9、17:30〜18:30 は4",
+    txt === "3|来2|5＋1|5|9|4", txt);
+  check("上限（9台）に達する 16:30〜17:30 だけが強調（赤）される", runs.map((r) => r.near).join(",") === "false,false,false,false,true,false", runs.map((r) => r.near).join(","));
+  check("台数のうち、来店予定の車は「目安」として別に数えられる（定期レッスンの上限判定には入らない）", runs[2].title.includes("定期レッスン 5台＋来店予定 1台") && runs[1].title.includes("定期レッスン 0台＋来店予定 2台"), runs[2].title);
+  check("単発の通常レッスン（定期ではない）の台数も帯に入る（9:30〜12:00・前後30分を含む）", runs[0].title.includes("9:30〜12:00") && runs[0].title.includes("定期レッスン 3台"), runs[0].title);
 
   console.log("--- 管理画面：来店予定の詳細・追加・削除");
   const dlg = page.getByRole("dialog");
@@ -1099,6 +1100,63 @@ async function trackPoint(page, room, time) {
   console.log("--- 管理画面：一般来店のテーブルがないとき");
   check("行も追加ボタンも出ず、ほかの予約表は今までどおり", await page.locator("[data-top-row]").count() === 0
     && await page.getByRole("button", { name: "来店予定を追加" }).count() === 0 && await page.locator("[data-track]").count() === 5);
+  await ctx.close();
+}
+
+// ───────── 管理画面：単発の「通常レッスン」の駐車場の台数 ─────────
+{
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  const dlg = page.getByRole("dialog");
+  console.log("--- 管理画面：単発の通常レッスンの駐車場の台数");
+  const openNewAt = async (room, time) => { const p = await trackPoint(page, room, time); await page.mouse.click(p.x, p.y); await page.waitForTimeout(400); };
+  await openNewAt(5, "19:00");
+  check("区分が「通常レッスン」（初期値）のとき、駐車場の台数の欄が出る", await dlg.getByLabel("予約区分").inputValue() === "lesson" && await dlg.getByLabel("駐車場の台数").count() === 1);
+  await dlg.getByLabel("予約区分").selectOption("internal");
+  check("ほかの区分（社内利用）では駐車場の欄は出ない", await dlg.getByLabel("駐車場の台数").count() === 0);
+  await dlg.getByLabel("予約区分").selectOption("lesson");
+  await dlg.getByLabel("利用者名・団体名（必須）").fill("単発 太郎");
+  await dlg.getByLabel("駐車場の台数").fill("2");
+  let req = page.waitForRequest((r) => /\/rest\/v1\/reservations/.test(r.url()) && r.method() === "POST");
+  await dlg.getByRole("button", { name: /で保存/ }).click();
+  let body = (await req).postDataJSON();
+  check("単発の通常レッスンは台数つきで保存される（区分 lesson・駐車場 2台）。定期レッスンとのつながりは付かない", body.category === "lesson" && body.parking === 2 && body.lesson_id === undefined, JSON.stringify(body).slice(0, 140));
+  await page.waitForTimeout(400);
+
+  await openNewAt(5, "19:00");
+  await dlg.getByLabel("予約区分").selectOption("lesson");
+  await dlg.getByLabel("駐車場の台数").fill("3");
+  await dlg.getByLabel("予約区分").selectOption("internal");
+  await dlg.getByLabel("利用者名・団体名（必須）").fill("社内 会議");
+  req = page.waitForRequest((r) => /\/rest\/v1\/reservations/.test(r.url()) && r.method() === "POST");
+  await dlg.getByRole("button", { name: /で保存/ }).click();
+  body = (await req).postDataJSON();
+  check("区分を通常レッスン以外に変えて保存すると、台数は 0 になる（台数を引きずらない）", body.category === "internal" && body.parking === 0, JSON.stringify(body).slice(0, 120));
+  await page.waitForTimeout(400);
+
+  console.log("--- 管理画面：駐車場の上限（9台）を超える入力");
+  // ホール 16:30〜17:30：前後30分を含む 16:00〜18:00 は、すでに最大9台（定期 5台＋4台が重なる）
+  await openNewAt(5, "16:30");
+  await dlg.getByLabel("利用者名・団体名（必須）").fill("単発 次郎");
+  await dlg.getByLabel("駐車場の台数").fill("1");
+  await page.waitForTimeout(300);
+  check("入力の途中で「駐車場が上限（9台）を超えます（最大 9台）」と知らせる", await dlg.getByText(/駐車場が上限（9台）を超えます（この時間の定期レッスン・通常レッスンの台数は最大 9台）/).count() >= 1);
+  let posted = false;
+  page.on("request", (r) => { if (/\/rest\/v1\/reservations/.test(r.url()) && r.method() === "POST") posted = true; });
+  await dlg.getByRole("button", { name: /で保存/ }).click();
+  await page.waitForTimeout(300);
+  check("上限を超える台数は保存できない（送信されない）", !posted);
+  await dlg.getByLabel("駐車場の台数").fill("0");
+  await page.waitForTimeout(200);
+  check("台数を0にすれば警告は消える", await dlg.getByText(/駐車場が上限/).count() === 0);
+  await closeSheet(page);
+
+  console.log("--- 管理画面：定期レッスンの回の台数は読み取りだけ");
+  await page.locator('[data-item="4"]').click();
+  await page.waitForTimeout(400);
+  check("定期レッスンの1回では、台数は表示だけ（「定期レッスンのタブで設定します」）", await dlg.getByLabel("駐車場の台数").count() === 0 && ((await dlg.textContent()) ?? "").includes("駐車場 5台") && ((await dlg.textContent()) ?? "").includes("定期レッスンのタブで設定します"));
   await ctx.close();
 }
 

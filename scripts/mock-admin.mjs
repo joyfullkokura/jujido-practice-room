@@ -33,7 +33,7 @@ export const RESERVATIONS = [
   R(2, "13:00", "14:00", "ピアノ調律", { category: "maint", payment: "free" }),
   R(3, "16:00", "17:00", "生徒 12", { category: "lesson", teacher: "高山", course: "ピアノ初級", payment: "free", series_id: "s1", lesson_id: 1, parking: 5 }),
   R(3, "17:00", "18:00", "生徒 5", { category: "pass", teacher: "三吉", payment: "free", status: "used", lesson_id: 1, parking: 4 }),
-  R(4, "10:00", "11:30", "体験 鈴木", { category: "trial", teacher: "戸嶋", payment: "free" }),
+  R(4, "10:00", "11:30", "体験 鈴木", { category: "lesson", teacher: "戸嶋", payment: "free", parking: 3 }),   // 単発の通常レッスン（定期ではない）・駐車場3台
   R(5, "13:00", "15:00", "発表会リハーサル", { category: "event", people: 12, payment: "unpaid" }),
   R(4, "15:00", "16:00", "田中 次郎", { status: "cancelled", cancelled_at: t("09:30") }),
 ];

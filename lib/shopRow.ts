@@ -49,6 +49,14 @@ export function parkingRuns(lessons: { start: number; end: number; cars: number 
   return out;
 }
 
+/** [start, end) にかかる区間のうち、いちばん多い台数（定期レッスンと通常レッスンの合計。来店予定は含めない） */
+export const parkingPeak = (runs: Run[], start: number, end: number) =>
+  runs.filter((r) => r.start < end && start < r.end).reduce((m, r) => Math.max(m, r.lesson), 0);
+
+/** 駐車場の台数を数える予約か：定期レッスンの回、または区分が「通常レッスン」で台数が1台以上（DB の判定と同じ） */
+export const countsParking = (r: { lesson_id: number | null; category: string; parking: number; status: string; deleted_at: string | null }) =>
+  (r.lesson_id != null || r.category === "lesson") && r.parking > 0 && r.status !== "cancelled" && r.status !== "released" && !r.deleted_at;
+
 /** 上限に近い（あと NEAR 台以内）か */
 export const isNear = (r: Run, limit: number) => r.lesson + r.visit >= limit - NEAR;
 

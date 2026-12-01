@@ -708,7 +708,7 @@ if (!has004) {
       r = await sb.from("booked_slots").select("*").eq("room_id", ROOM).eq("start_at", at("16:00", d1));
       check("一般の人には仮押さえも時間帯だけが見える（名前・区分・駐車場は出ない）", r.data?.length === 1 && Object.keys(r.data[0]).sort().join(",") === "end_at,is_maint,room_id,start_at", desc(r));
       r = await a.from("reservations").insert({ room_id: ROOM, name: "__TEST__", start_at: at("20:00", d1), end_at: at("20:30", d1), parking: lim, lesson_id: lessonA?.id });
-      check("予約の行から駐車場の台数・定期レッスンを直接書き込むことはできない（専用の関数だけ）", !!r.error, desc(r));
+      check("予約の行から定期レッスンとのつながり（lesson_id）を直接書き込むことはできない（専用の関数だけ）", !!r.error, desc(r));
 
       // 入力の検証
       r = await mk({ course: "__T_V__", monthly_fee: 1000, venue_rate: null, venue_fee: 2000 }, true);
@@ -1199,6 +1199,65 @@ if (!has004) {
         const au4 = (await a.from("audit_log").select("action, table_name").in("table_name", ["visits", "absences"]).in("row_id", [String(vid), String(aid)])).data ?? [];
         check("来店予定・不在の追加と削除が変更履歴に残る", au4.filter((x) => x.table_name === "visits").length >= 2 && au4.filter((x) => x.table_name === "absences").length >= 2, `${au4.length}件`);
       }
+
+      // ───────── 単発の「通常レッスン」の駐車場の台数（migration 018）。テストデータは __TEST__・2099年だけ ─────────
+      const dS = plusD(70);   // 定期のテスト（d1 から最大42日）より後の、同じ曜日の日。ほかのテストの定期・予約がない日（部屋 ROOM には延長した定期があるが、台数0）
+      const single = (room, s, e, o = {}) => a.from("reservations").insert({ room_id: room, start_at: at(s, dS), end_at: at(e, dS), name: "__TEST__", category: "lesson", ...o }).select("id");
+      const probe18 = third15 ? await single(third15, "14:00", "15:00", { parking: 1 }) : null;
+      if (!third15 || !OTHER) {
+        console.log("\n⚠ 部屋が足りないため、単発の通常レッスンの台数のテストはスキップ");
+      } else if (probe18.error?.code === "42501") {
+        console.log("\n⚠ migration 018 が未実行のため、単発の通常レッスンの台数のテストはスキップ");
+      } else {
+        console.log("--- 単発の通常レッスンの駐車場の台数（migration 018）");
+        // 確認用に入れた行（台数1）は取り消して、5台で入れ直す
+        await a.from("reservations").update({ status: "cancelled" }).eq("id", probe18.data?.[0]?.id);
+        r = await single(third15, "14:00", "15:00", { parking: 5 });
+        const s1 = r.data?.[0]?.id;
+        check("区分が「通常レッスン」の単発の予約に、駐車場の台数（5台）を持たせられる", !!s1, desc(r));
+        check("台数を入れても、定期レッスンとのつながり（lesson_id）は付かない", (await a.from("reservations").select("lesson_id, parking").eq("id", s1).single()).data?.lesson_id === null);
+        r = await a.from("reservations").insert({ room_id: third15, start_at: at("16:00", dS), end_at: at("17:00", dS), name: "__TEST__", category: "rental", parking: 1 }).select("id");
+        check("通常レッスン以外の区分に台数は入れられない (23514)", r.error?.code === "23514", desc(r));
+        r = await a.from("reservations").insert({ room_id: third15, start_at: at("16:00", dS), end_at: at("17:00", dS), name: "__TEST__", category: "lesson", parking: 21 }).select("id");
+        check("台数は20台まで (23514)", r.error?.code === "23514", desc(r));
+        r = await sb.from("reservations").update({ parking: 1 }).eq("id", s1).select();
+        check("一般の人は台数を書き込めない", denied(r), desc(r));
+        r = await a.from("reservations").update({ lesson_id: 1 }).eq("id", s1).select();
+        check("定期レッスンとのつながり（lesson_id）は、管理者でも直接は書き込めない", !!r.error, desc(r));
+
+        // 上限の判定：単発も数える（前後の余白を含む）
+        r = await single(OTHER, "14:30", "15:30", { parking: lim - 4 });
+        check(`単発どうしでも、重なる台数の合計が上限（${lim}台）を超えれば DB が拒否する（5＋${lim - 4}＝${lim + 1}台）(PK001)`, r.error?.code === "PK001", desc(r));
+        r = await single(OTHER, "14:30", "15:30", { parking: lim - 5 });
+        const s2 = r.data?.[0]?.id;
+        check(`ちょうど上限（5＋${lim - 5}＝${lim}台）までは入る`, !!s2, desc(r));
+        const fourth = rooms[3]?.id;
+        if (fourth) {
+          r = await mk({ course: "__T_S__", room_id: fourth, start_time: "14:00", end_time: "15:00", parking: 1, starts_on: dS }, true, 14);
+          const hit = (r.data ?? []).find((x) => x.day === dS);
+          check("定期レッスンの登録でも、同じ時間の単発の台数を数える（その日だけ「駐車場が上限を超えます」。ほかの週は登録できる）", !r.error && hit && !hit.ok && (hit.reason ?? "").startsWith("駐車場")
+            && (r.data ?? []).filter((x) => x.day !== dS).length === 2 && (r.data ?? []).filter((x) => x.day !== dS).every((x) => x.ok), (r.data ?? []).map((x) => `${x.day.slice(5)}:${x.ok ? "○" : "×"}`).join(" "));
+        }
+        r = await a.from("reservations").update({ parking: lim }).eq("id", s2).select();
+        check("あとから台数を増やして上限を超える変更も拒否 (PK001)", r.error?.code === "PK001", desc(r));
+
+        // 一般の画面の案内：単発の台数も入る。部屋の前後の余白（グレー）は定期レッスンだけのまま
+        r = await info15(dS, dS);
+        const busyS = (r.data ?? []).filter((x) => x.kind === "parking_busy");
+        check(`一般の画面の「駐車場が利用できない」時間帯に、単発の台数も入る（${lim}台＞しきい値${th15}台）`,
+          !r.error && busyS.some((x) => Date.parse(x.start_at) <= Date.parse(at("14:00", dS)) && Date.parse(x.end_at) >= Date.parse(at("15:00", dS))), desc(r));
+        check("部屋の前後の余白（グレーで選べない帯）は、単発の通常レッスンにはつかない（定期レッスンだけ）", !(r.data ?? []).some((x) => x.kind === "buffer" && x.room_id === third15), desc(r));
+        r = await sb.rpc("create_reservation", { p_room_id: third15, p_start_at: at("13:30", dS), p_end_at: at("14:00", dS), p_name: "__TEST__" });
+        check("単発の直前の時間も、一般の人は予約できる（部屋の余白がないため。営業時間の外なら確認を省く）", !(openM <= 13 * 60 + 30 && closeM >= 14 * 60) || !r.error, desc(r));
+
+        // 取り消した予約は数えない：5台の単発を取り消すと、残りは（上限−5）台だけ。しきい値を超えるときだけ「利用できない」が残る
+        await a.from("reservations").update({ status: "cancelled" }).eq("id", s1);
+        r = await info15(dS, dS);
+        const overlapsWin = (x) => Date.parse(x.end_at) > Date.parse(at("14:00", dS)) && Date.parse(x.start_at) < Date.parse(at("15:00", dS));
+        check(`キャンセルした単発の台数は数えない（残りは${lim - 5}台。しきい値${th15}台を${lim - 5 > th15 ? "超えるので残る" : "超えないので消える"}）`,
+          !r.error && (r.data ?? []).some((x) => x.kind === "parking_busy" && overlapsWin(x)) === (lim - 5 > th15), desc(r));
+      }
+
 
 
 
