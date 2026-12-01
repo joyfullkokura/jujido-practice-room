@@ -77,7 +77,7 @@ const L = (id, o) => ({ id, student_name: "", school: null, teacher: null, cours
   starts_on: "2026-04-03", ends_on: null, hold_until: "2027-11-26", auto_extend: true, ...o });
 export const LESSONS = [
   L(1, { student_name: "山本 花", teacher: "高山", course: "ピアノ初級", contact: "090-0000-0000", plan_count: 4, monthly_fee: 12000, venue_rate: 25, venue_fee: 3000, parking: 2 }),
-  L(2, { student_name: "旧 定期 太郎", room_id: 4, weekday: 3, start_time: "15:00:00", end_time: "16:00:00", starts_on: "2026-09-02", hold_until: "2026-12-23", auto_extend: false }),
+  L(2, { student_name: "旧 定期 太郎", room_id: 4, weekday: 3, start_time: "15:00:00", end_time: "16:00:00", starts_on: "2026-09-02", ends_on: "2026-12-23", hold_until: "2026-12-23", auto_extend: false }),
   L(3, { student_name: "鈴木 次郎", teacher: "三吉", course: "ギター", room_id: 4, weekday: 3, start_time: "17:00:00", end_time: "18:00:00",
     plan_count: 2, monthly_fee: 8000, venue_rate: 25, venue_fee: 2000, parking: 1 }),
 ];

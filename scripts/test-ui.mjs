@@ -738,9 +738,11 @@ async function trackPoint(page, room, time) {
   await page.waitForTimeout(400);
   await dlg.getByRole("button", { name: "保存", exact: true }).click();
   check("未設定の定期は、プランと月謝を入れるまで保存できない", await dlg.getByText("プラン（月2回・3回・4回）を選んでください。").count() === 1);
+  check("終了日が入っている定期（旧 定期 太郎）でも「この定期を終了」が出る（今日以降の枠を開放する手段が残る）", await dlg.getByRole("button", { name: "この定期を終了" }).count() === 1);
   await closeSheet(page);
   await items.nth(0).locator("button").click();
   await page.waitForTimeout(400);
+  check("終了日が空の定期では「この定期を終了」が出る", await dlg.getByRole("button", { name: "この定期を終了" }).count() === 1);
   page.on("dialog", (d) => d.accept());
   req = page.waitForRequest((r) => /rpc\/end_lesson/.test(r.url()));
   await dlg.getByRole("button", { name: "この定期を終了" }).click();

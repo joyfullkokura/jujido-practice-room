@@ -286,7 +286,7 @@ function LessonSheet({ form: initial, rooms, onClose, onDone }: { form: Form; ro
         <div className="flex flex-wrap gap-2 border-t border-neutral-200 pt-4">
           {!plan && <Button type="submit" variant="primary" disabled={busy} className="min-w-32">{busy ? "処理中…" : isNew ? "1年分を確認" : "保存"}</Button>}
           <Button onClick={onClose}>閉じる</Button>
-          {!isNew && !f.ends_on && <Button variant="danger" className="md:ml-auto" onClick={end}>この定期を終了</Button>}
+          {!isNew && <Button variant="danger" className="md:ml-auto" onClick={end}>この定期を終了</Button>}
         </div>
       </form>
     </BottomSheet>
