@@ -120,9 +120,13 @@ export default function Home() {
   return (
     <div className="min-h-dvh bg-white">
       <header className="border-b border-neutral-200 bg-white">
-        <div className="mx-auto max-w-6xl px-4 pt-3 pb-3 md:px-8">
-          <p className="text-xs text-neutral-500">十字堂楽器店</p>
-          <h1 className="text-xl font-bold md:text-2xl">練習室・教室の予約</h1>
+        <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 pt-3 pb-3 md:px-8">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/brand/logo-header.png" alt="まちのがっきやさん 十字堂" width={44} height={44} className="size-11 shrink-0" data-testid="logo" />
+          <div>
+            <p className="text-xs text-neutral-500">十字堂楽器店</p>
+            <h1 className="text-xl font-bold md:text-2xl">練習室・教室の予約</h1>
+          </div>
         </div>
       </header>
 

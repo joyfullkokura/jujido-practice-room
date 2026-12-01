@@ -249,6 +249,13 @@ async function pubPoint(page, room, time, open = PUB_OPEN) {
   await page.waitForTimeout(400);
   const doneText = (await page.getByRole("dialog").textContent()) ?? "";
   check("完了画面に人数と料金（税込）が出る：2人 1時間 ¥1,210", doneText.includes("人数2人") && doneText.includes("料金¥1,210（税込）"), doneText.slice(0, 80));
+  const bird = page.getByTestId("done-bird");
+  const bs = await bird.evaluate((el) => { const c = getComputedStyle(el); return { name: c.animationName, dur: c.animationDuration, ev: c.pointerEvents, ok: el.complete && el.naturalWidth > 0 }; });
+  check("完了画面に、鳥が飛び立つ1秒のアニメーションがある（bird-fly・1s）。鳥はクリックの邪魔をしない", bs.name === "bird-fly" && bs.dur === "1s" && bs.ev === "none", JSON.stringify(bs));
+  check("鳥の画像は読み込まれ、予約内容の表（日付・時間など）に重ならない", bs.ok && await (async () => {
+    const a = await bird.boundingBox(), b = await page.getByRole("dialog").locator("dl").boundingBox();
+    return !!a && !!b && (a.y + a.height <= b.y + 1 || a.y >= b.y + b.height || a.x + a.width <= b.x || a.x >= b.x + b.width);
+  })());
   await ctx.close();
 }
 {
@@ -1425,6 +1432,43 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   await page.getByTestId("photo-manager").getByLabel("写真を選ぶ").setInputFiles({ name: "a.jpg", mimeType: "image/jpeg", buffer: big });
   await page.waitForTimeout(1200);
   check("行き方の写真も同じ仕組みで追加できる（guide/ に置かれ、kind=guide・教室なし）", st.uploads.length === 2 && st.uploads.every((p) => p.startsWith("guide/")) && st.inserted[0]?.kind === "guide" && st.inserted[0]?.room_id === null, JSON.stringify(st.inserted[0]));
+  await ctx.close();
+}
+
+
+// ───────── ロゴ：ヘッダー・タブのアイコン・共有画像・完了画面の鳥（動きを減らす設定） ─────────
+{
+  const { ctx, page } = await open({ ...devices["iPhone 13"], defaultBrowserType: undefined });
+  console.log("--- 一般の画面：ロゴ");
+  const lg = page.getByTestId("logo");
+  const ls = await lg.evaluate((el) => ({ ok: el.complete && el.naturalWidth > 0, w: el.getBoundingClientRect().width, h: el.getBoundingClientRect().height }));
+  check("ヘッダーにロゴが小さく出る（44px 角・読み込み済み）", ls.ok && Math.round(ls.w) === 44 && Math.round(ls.h) === 44, JSON.stringify(ls));
+  check("ロゴを入れても、画面は横にはみ出さず、ヘッダーのタイトルは残っている", !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)) && (await page.locator("h1").textContent())?.includes("練習室・教室の予約"));
+  const meta = await page.evaluate(() => ({
+    icon: [...document.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"]')].map((l) => l.getAttribute("href")),
+    og: document.querySelector('meta[property="og:image"]')?.getAttribute("content") ?? "",
+    tw: document.querySelector('meta[name="twitter:card"]')?.getAttribute("content") ?? "",
+  }));
+  check("タブのアイコン（icon）とホーム画面のアイコン（apple-touch-icon）が設定されている", meta.icon.some((h) => /icon/.test(h)) && meta.icon.length >= 2, meta.icon.join(" "));
+  check("共有したときの画像（og:image）が設定されている（LINE などで使われる）", /opengraph-image/.test(meta.og), meta.og);
+  const { statSync } = await import("node:fs");
+  const sz = (f) => statSync(new URL(`../${f}`, import.meta.url)).size;
+  check("画像は軽い：ヘッダーのロゴ 20KB 以下・鳥 40KB 以下・タブのアイコン 30KB 以下・共有画像 150KB 以下（元のロゴは約1.2MBのまま画面には使わない）",
+    sz("public/brand/logo-header.png") <= 20_000 && sz("public/brand/bird.png") <= 40_000 && sz("app/icon.png") <= 30_000 && sz("app/opengraph-image.png") <= 150_000,
+    ["public/brand/logo-header.png", "public/brand/bird.png", "app/icon.png", "app/opengraph-image.png"].map((f) => sz(f)).join("/"));
+  await ctx.close();
+}
+{
+  // 動きを減らす設定：鳥は止まる（予約内容は同じように出る）
+  const { ctx, page } = await open({ viewport: { width: 1366, height: 900 }, reducedMotion: "reduce" });
+  const p = await pubPoint(page, 1, "14:00");
+  await page.mouse.click(p.x, p.y);
+  await page.waitForTimeout(400);
+  await page.getByRole("dialog").getByPlaceholder("十字 太郎").fill("テスト 花子");
+  await page.getByRole("dialog").getByRole("button", { name: /で予約する/ }).click();
+  await page.waitForTimeout(500);
+  const name = await page.getByTestId("done-bird").evaluate((el) => getComputedStyle(el).animationName);
+  check("「動きを減らす」設定のときは、鳥のアニメーションは止まる（鳥は静止して表示される）", name === "none" && await page.getByRole("dialog").getByText("予約が完了しました").count() === 1, name);
   await ctx.close();
 }
 

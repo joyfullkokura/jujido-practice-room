@@ -21,6 +21,18 @@ body { background: #fff; color: #1d2025; font-feature-settings: "palt" 1; }
 .animate-sheet-up { animation: sheet-up 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .animate-fade-in { animation: fade-in 0.18s ease-out; }
 
+/* 予約完了の鳥：下から飛び立って、小さく上下・傾きながら所定の位置に着く（約1秒）。動きを減らす設定では止める */
+@keyframes bird-fly {
+  0%   { opacity: 0; transform: translate(-20px, 18px) rotate(10deg) scale(0.88); }
+  25%  { opacity: 1; transform: translate(-6px, 2px) rotate(-7deg) scale(1); }
+  45%  { transform: translate(2px, -9px) rotate(5deg); }
+  65%  { transform: translate(6px, -3px) rotate(-4deg); }
+  85%  { transform: translate(1px, -5px) rotate(2deg); }
+  100% { opacity: 1; transform: translate(0, 0) rotate(0) scale(1); }
+}
+.animate-bird { animation: bird-fly 1s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@media (prefers-reduced-motion: reduce) { .animate-bird { animation: none; } }
+
 /* 印刷（ダッシュボード・レポート）：操作部品を隠し、A4 に収める */
 @media print {
   [data-noprint] { display: none !important; }

@@ -92,7 +92,11 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
   return (
     <BottomSheet onClose={onClose} label="予約フォーム">
       {done ? (
-        <div className="pt-2">
+        <div className="relative pt-2">
+          {/* 鳥が飛び立つ（約1秒の CSS。動きを減らす設定では止まる）。予約内容は先に出し、鳥は右上に重ねるだけ */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/brand/bird.png" alt="" aria-hidden width={240} height={167} loading="lazy" fetchPriority="low" data-testid="done-bird"
+            className="animate-bird pointer-events-none absolute top-0 right-0 w-20" />
           <p className="text-sm font-semibold text-accent">予約が完了しました</p>
           <h2 className="mt-1 text-xl font-bold">ご予約内容</h2>
           <dl className="mt-4 divide-y divide-neutral-200 border-y border-neutral-200 text-[17px]">
