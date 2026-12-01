@@ -9,6 +9,8 @@ import Timeline, { type PickRules, type TLRow } from "@/components/Timeline";
 import BookingSheet from "@/components/BookingSheet";
 import { PARKING_BUSY_MSG, PARKING_LINE_MSG, bufferSpans, parkingBusySpans, type LessonInfoRow } from "@/lib/publicLesson";
 import { fmtMin } from "@/lib/types";
+import { GuideSheet, RoomInfoSheet } from "@/components/PhotoViewer";
+import { fetchGuidePhotos } from "@/lib/photos";
 
 /** 一般の人に見せる予約済みの色（区分では色分けしない） */
 const BOOKED = "#737373";
@@ -103,6 +105,12 @@ export default function Home() {
     settle: (row, s) => settleRange(busyOf(row.id), s.start, s.end),
   }), [busyOf]);
 
+  // 教室の写真・説明のシートと、入口から2階までの行き方（写真が1枚もなければリンクは出さない）
+  const [infoRoom, setInfoRoom] = useState<number | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [hasGuide, setHasGuide] = useState(false);
+  useEffect(() => { fetchGuidePhotos().then((g) => setHasGuide(!!g?.length), () => {}); }, []);
+
   if (!now || !date) return <div className="min-h-dvh bg-white" />;
   const hours = hoursOf(date);
   const parkingBusy = info ? parkingBusySpans(info, date) : null;
@@ -134,6 +142,10 @@ export default function Home() {
             {!hours && <span className="ml-2 text-sm text-red-700">定休日</span>}
           </p>
         </div>
+        {hasGuide && (
+          <p className="px-4 pb-2 md:px-0"><button type="button" onClick={() => setGuideOpen(true)} data-testid="guide-link"
+            className="text-sm font-semibold text-accent underline underline-offset-4">入口から2階までの行き方を見る</button></p>
+        )}
         <p className="px-4 pb-3 text-sm text-neutral-600 md:px-0">
           空いている時間をタップすると予約できます（15分単位・30分〜3時間）。PC はなぞって選ぶこともできます。
         </p>
@@ -154,7 +166,7 @@ export default function Home() {
         )}
 
         <Timeline rows={rows} range={range} hours={hours} now={date === now.date ? now.min : null}
-          selection={picked} rules={rules}
+          selection={picked} rules={rules} onRoomTap={(id) => setInfoRoom(id)}
           scrollTo={{ key: date, minute: date === now.date ? now.min - 30 : (hours?.open ?? range.open) }}
           onPick={(roomId, s) => setPicked({ roomId, date, ...s })} />
         <Legend />
@@ -162,12 +174,14 @@ export default function Home() {
 
       {picked && pickedRoom && (
         <BookingSheet
-          selection={picked} busy={busyOf(picked.roomId)} range={range} room={pickedRoom} source={source.current} parkingBusy={parkingBusy}
+          selection={picked} busy={busyOf(picked.roomId)} range={range} room={pickedRoom} source={source.current} parkingBusy={parkingBusy} onGuide={hasGuide ? () => setGuideOpen(true) : undefined}
           onChange={setPicked}
           onClose={() => setPicked(null)}
           onBooked={load}
         />
       )}
+      {infoRoom != null && rooms.find((r) => r.id === infoRoom) && <RoomInfoSheet room={rooms.find((r) => r.id === infoRoom)!} onClose={() => setInfoRoom(null)} />}
+      {guideOpen && <GuideSheet onClose={() => setGuideOpen(false)} />}
     </div>
   );
 }

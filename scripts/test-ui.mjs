@@ -1,7 +1,7 @@
 // 画面の動作テスト（ドラッグ選択・時刻リストの絞り込み）。サンプルデータを使い、DB には触れない
 //   npm run dev を起動した状態で: node scripts/test-ui.mjs [URL]
 import { chromium, devices } from "playwright";
-import { openAdmin, SHOP } from "./mock-admin.mjs";
+import { openAdmin, SHOP, mockPhotos } from "./mock-admin.mjs";
 
 const url = process.argv[2] ?? "http://localhost:3000";
 const DAY = "2026-11-27";
@@ -54,6 +54,7 @@ async function open(ctxOpts, path = "/", now = NOW, info = LESSON_INFO, before =
   await page.route(/\/rest\/v1\/booked_slots/, (r) => r.fulfill({ json: SLOTS }));
   await page.route(/\/rest\/v1\/closures/, (r) => r.fulfill({ json: CLOSURES }));
   await page.route(/\/rest\/v1\/business_hours/, (r) => r.fulfill({ json: [] }));
+  await mockPhotos(page);   // 既定は写真なし
   if (before) before(page);
   await page.goto(url + path, { waitUntil: "networkidle" });
   await page.waitForTimeout(500);
@@ -557,7 +558,7 @@ async function trackPoint(page, room, time) {
   await page.getByRole("button", { name: "設定", exact: true }).click();
   await page.waitForTimeout(400);
   const subs = await page.getByRole("navigation", { name: "設定の項目" }).getByRole("button").allTextContents();
-  check("設定に 教室・営業時間・臨時休業・料金・講師・定期レッスン・変更履歴・アカウント がまとまっている", subs.join(",") === "教室,営業時間・休業日,臨時休業・予約不可,料金・楽器,講師,定期レッスン,変更履歴,アカウント", subs.join(","));
+  check("設定に 教室・営業時間・臨時休業・料金・行き方の写真・講師・定期レッスン・変更履歴・アカウント がまとまっている", subs.join(",") === "教室,営業時間・休業日,臨時休業・予約不可,料金・楽器,行き方の写真,講師,定期レッスン,変更履歴,アカウント", subs.join(","));
 
   await page.getByRole("button", { name: "営業時間・休業日", exact: true }).click();
   await page.waitForTimeout(400);
@@ -1290,6 +1291,140 @@ async function trackPoint(page, room, time) {
   await page.getByRole("button", { name: "再試行" }).click();
   await page.locator("[data-timeline]").waitFor();
   check("再試行で通信できれば、管理画面に入れる", await page.locator("[data-timeline]").count() === 1);
+  await ctx.close();
+}
+
+
+// ───────── 教室の写真・入口から2階までの行き方 ─────────
+const PH = (id, room, kind, order, caption) => ({ id, room_id: room, kind, path: `${kind === "guide" ? "guide" : "room-" + room}/p${id}.jpg`, thumb_path: `${kind === "guide" ? "guide" : "room-" + room}/p${id}_t.jpg`, caption, sort_order: order });
+const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0xff) return null; const m = buf[i + 1]; const len = buf.readUInt16BE(i + 2); if (m >= 0xc0 && m <= 0xc3) return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) }; i += 2 + len; } return null; };
+{
+  // 一般の画面（スマホ）：教室名をタップ → 写真（スワイプ）・説明・定員・常設楽器
+  const { ctx, page } = await open({ ...devices["iPhone 13"], defaultBrowserType: undefined });
+  console.log("--- 一般の画面：教室の写真・行き方");
+  check("行き方の写真が1枚もなければ、「行き方を見る」リンクは出ない", await page.getByTestId("guide-link").count() === 0);
+  await mockPhotos(page, [PH(1, 1, "room", 0, null), PH(2, 1, "room", 1, null), PH(3, 1, "room", 2, null), PH(4, null, "guide", 0, "1. 入口を入って右の階段へ"), PH(5, null, "guide", 1, "2. 階段を上がって正面の扉")]);
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForTimeout(400);
+  await page.locator('[data-room-name="1"]').click();
+  await page.waitForTimeout(500);
+  const dlg = page.getByRole("dialog");
+  check("教室名をタップすると、写真（3枚）・定員・常設楽器が出る", await dlg.locator("[data-photo]").count() === 3 && ((await dlg.textContent()) ?? "").includes("5人") && ((await dlg.textContent()) ?? "").includes("ドラムセット"));
+  check("写真は「1/3」と出て、横にスワイプすると「2/3」に変わる", ((await dlg.getByTestId("photo-count").textContent()) ?? "").trim() === "1/3"
+    && await (async () => { await dlg.getByRole("group").evaluate((el) => { el.scrollTo({ left: el.clientWidth }); }); await page.waitForTimeout(500); return ((await dlg.getByTestId("photo-count").textContent()) ?? "").trim() === "2/3"; })());
+  check("写真は横幅いっぱいで、画面からはみ出さない", await (async () => { const b = await dlg.locator("[data-photo]").first().boundingBox(); return !!b && b.width <= 391 && b.width > 300; })());
+  await closeSheet(page);
+  await page.locator('[data-room-name="2"]').click();
+  await page.waitForTimeout(500);
+  check("写真のない教室は「写真はまだありません」。説明・定員は出る", ((await dlg.textContent()) ?? "").includes("写真はまだありません") && ((await dlg.textContent()) ?? "").includes("3人") && ((await dlg.textContent()) ?? "").includes("電子ピアノ"));
+  await closeSheet(page);
+  await page.getByTestId("guide-link").click();
+  await page.waitForTimeout(500);
+  check("「入口から2階までの行き方を見る」で、写真と説明文（1. 入口を入って右の階段へ）が出る", await dlg.locator("[data-photo]").count() === 2 && ((await dlg.getByTestId("photo-caption").textContent()) ?? "").includes("1. 入口を入って右の階段へ"));
+  await dlg.getByRole("group").evaluate((el) => { el.scrollTo({ left: el.clientWidth }); });
+  await page.waitForTimeout(500);
+  check("スワイプすると、次の写真の説明文に変わる", ((await dlg.getByTestId("photo-caption").textContent()) ?? "").includes("2. 階段を上がって正面の扉"));
+  await closeSheet(page);
+  // 予約フォームの中にも行き方のリンク
+  const pp = await pubPoint(page, 1, "14:00");
+  await page.mouse.click(pp.x, pp.y);
+  await page.waitForTimeout(500);
+  check("予約フォームの中にも「行き方を見る」リンクがあり、押すと行き方の写真が出る（フォームの上に重なる）",
+    await page.getByTestId("guide-link-sheet").count() === 1 && await (async () => { await page.getByTestId("guide-link-sheet").click(); await page.waitForTimeout(500); return await page.getByRole("dialog", { name: "入口から2階までの行き方" }).count() === 1; })());
+  await ctx.close();
+}
+{
+  // 写真が読み込めないとき：固まらず、再読み込みが出る
+  const { ctx, page } = await open({ viewport: { width: 1366, height: 900 } });
+  await mockPhotos(page, [PH(1, 1, "room", 0, null)], { failList: true });
+  await page.locator('[data-room-name="1"]').click();
+  await page.waitForTimeout(500);
+  const dlg = page.getByRole("dialog");
+  check("写真の読み込みに失敗しても、教室名・定員などは出て、「写真を読み込めませんでした」と再読み込みが出る",
+    ((await dlg.textContent()) ?? "").includes("写真を読み込めませんでした") && await dlg.getByRole("button", { name: "再読み込み" }).count() === 1 && ((await dlg.textContent()) ?? "").includes("ドラムセット"));
+  await ctx.close();
+}
+{
+  // 管理画面：予約表の教室名から同じシート、写真の追加・縮小・削除・並べ替え、HEIC などのエラー
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  let st = await mockPhotos(page, [PH(1, 3, "room", 0, "ピアノ側"), PH(2, 3, "room", 1, "入口側")]);
+  console.log("--- 管理画面：教室の写真");
+  await page.locator('[data-room-name="3"]').click();
+  await page.waitForTimeout(500);
+  const dlg = page.getByRole("dialog");
+  check("予約表の教室名をタップしても、同じシート（写真・定員・常設楽器）が出る", await dlg.locator("[data-photo]").count() === 2 && ((await dlg.textContent()) ?? "").includes("アップライトピアノ"));
+  await closeSheet(page);
+
+  await page.getByRole("button", { name: "設定", exact: true }).click();
+  await page.waitForTimeout(300);
+  await page.getByRole("button", { name: "編集" }).nth(2).click();   // L-1（3番目の部屋）
+  await page.waitForTimeout(400);
+  const pm = page.getByTestId("photo-manager");
+  check("教室の編集に「写真」の管理が出る（2/8枚）", await pm.count() === 1 && ((await pm.textContent()) ?? "").includes("2/8枚") && await pm.locator("[data-photo-row]").count() === 2);
+  check("写真の選択は JPEG・PNG・WebP だけ（iPhone の写真ライブラリから選ぶと自動で JPEG になる）", (await pm.getByLabel("写真を選ぶ").getAttribute("accept")) === "image/jpeg,image/png,image/webp");
+  // 4000×3000 の大きな写真を選ぶ → 縮小されてアップロード
+  const big = Buffer.from(await page.evaluate(async () => {
+    const c = document.createElement("canvas"); c.width = 4000; c.height = 3000;
+    const x = c.getContext("2d"); const g = x.createLinearGradient(0, 0, 4000, 3000); g.addColorStop(0, "#c33"); g.addColorStop(1, "#33c"); x.fillStyle = g; x.fillRect(0, 0, 4000, 3000);
+    return c.toDataURL("image/jpeg", 0.95).split(",")[1];
+  }), "base64");
+  await pm.getByLabel("写真を選ぶ").setInputFiles({ name: "big.jpg", mimeType: "image/jpeg", buffer: big });
+  await page.waitForTimeout(1200);
+  const [fullBuf, thumbBuf] = st.bodies;
+  const soi = (b) => b ? b.subarray(b.indexOf(Buffer.from([0xff, 0xd8]))) : null;   // アップロードは multipart：JPEG の本体だけ取り出す
+  const fs = fullBuf ? jpegSize(soi(fullBuf)) : null, ts = thumbBuf ? jpegSize(soi(thumbBuf)) : null;
+  check("大きな写真（4000×3000・" + Math.round(big.length / 1024) + "KB）は、長辺1600px・2MB以下に縮小されて保存される（一覧用は長辺480px）",
+    !!fs && Math.max(fs.w, fs.h) === 1600 && fullBuf.length <= 2 * 1024 * 1024 && !!ts && Math.max(ts.w, ts.h) === 480, `${fs?.w}x${fs?.h} ${fullBuf?.length}B / ${ts?.w}x${ts?.h}`);
+  check("その教室の置き場（room-3/）に2つ（本体と一覧用）置かれ、一覧に kind=room・room_id=3 で加わる",
+    st.uploads.length === 2 && st.uploads.every((p) => p.startsWith("room-3/") && p.endsWith(".jpg")) && st.inserted[0]?.kind === "room" && st.inserted[0]?.room_id === 3 && st.inserted[0]?.sort_order === 2, JSON.stringify([st.uploads, st.inserted[0]]).slice(0, 200));
+  check("追加した写真が一覧に出る（3/8枚）", ((await pm.textContent()) ?? "").includes("3/8枚") && await pm.locator("[data-photo-row]").count() === 3);
+
+  // 読めない形式
+  const before = st.uploads.length;
+  await pm.getByLabel("写真を選ぶ").setInputFiles({ name: "IMG_0001.HEIC", mimeType: "image/heic", buffer: Buffer.from("heic") });
+  await page.waitForTimeout(500);
+  check("HEIC の写真は、アップロードせずにわかりやすいエラー（iPhone では写真ライブラリから選ぶ）が出る",
+    ((await pm.textContent()) ?? "").includes("HEIC") && ((await pm.textContent()) ?? "").includes("写真ライブラリ") && st.uploads.length === before);
+  await pm.getByLabel("写真を選ぶ").setInputFiles({ name: "broken.jpg", mimeType: "image/jpeg", buffer: Buffer.from("not an image") });
+  await page.waitForTimeout(500);
+  check("壊れた写真（読めない画像）も、アップロードせずにエラーが出る", ((await pm.textContent()) ?? "").includes("使えません") && st.uploads.length === before);
+  // サーバーが拒否（大きすぎる等）
+  st = await mockPhotos(page, st.rows, { failUpload: true });
+  await pm.getByLabel("写真を選ぶ").setInputFiles({ name: "big.jpg", mimeType: "image/jpeg", buffer: big });
+  await page.waitForTimeout(1200);
+  check("保存に失敗したときは、画面の中に理由（大きすぎます）が出て、一覧には加わらない", ((await pm.textContent()) ?? "").includes("大きすぎます") && st.rows.length === 3);
+  st = await mockPhotos(page, st.rows);
+
+  // 説明・並べ替え・削除
+  await pm.getByLabel("1枚目の説明").fill("グランド側から");
+  await pm.getByLabel("1枚目の説明").blur();
+  await page.waitForTimeout(300);
+  check("説明文を直すと保存される", st.rows.find((x) => x.id === 1)?.caption === "グランド側から");
+  await pm.getByRole("button", { name: "1枚目を後ろへ" }).click();
+  await page.waitForTimeout(500);
+  check("「↓」で並べ替えると、並び順が入れ替わる（2枚目が先頭になる）", [...st.rows].sort((a, b) => a.sort_order - b.sort_order)[0]?.id === 2);
+  page.once("dialog", (d) => d.accept());
+  await pm.getByRole("button", { name: "削除" }).first().click();
+  await page.waitForTimeout(600);
+  check("削除すると、ファイル（本体と一覧用）が先に消え、そのあと一覧の行が消える", st.removed.length === 2 && st.removed.every((p) => p.startsWith("room-3/")) && st.rows.length === 2);
+
+  // 8枚で追加できない
+  st = await mockPhotos(page, Array.from({ length: 8 }, (_, i) => PH(10 + i, 3, "room", i, null)));
+  await page.getByRole("button", { name: "やめる" }).click();
+  await page.getByRole("button", { name: "編集" }).nth(2).click();
+  await page.waitForTimeout(500);
+  check("8枚あると「写真を追加」は押せない（8/8枚）", await page.getByTestId("photo-manager").getByRole("button", { name: "写真を追加" }).isDisabled() && ((await page.getByTestId("photo-manager").textContent()) ?? "").includes("8/8枚"));
+
+  // 行き方の写真（設定）
+  st = await mockPhotos(page, []);
+  await page.getByRole("button", { name: "行き方の写真", exact: true }).click();
+  await page.waitForTimeout(400);
+  await page.getByTestId("photo-manager").getByLabel("写真を選ぶ").setInputFiles({ name: "a.jpg", mimeType: "image/jpeg", buffer: big });
+  await page.waitForTimeout(1200);
+  check("行き方の写真も同じ仕組みで追加できる（guide/ に置かれ、kind=guide・教室なし）", st.uploads.length === 2 && st.uploads.every((p) => p.startsWith("guide/")) && st.inserted[0]?.kind === "guide" && st.inserted[0]?.room_id === null, JSON.stringify(st.inserted[0]));
   await ctx.close();
 }
 

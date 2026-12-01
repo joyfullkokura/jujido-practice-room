@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { explain, type RoomRow } from "@/lib/admin";
+import PhotoManager from "@/components/admin/PhotoManager";
 import { Badge, Button, Field, Notice, SectionTitle, inputCls } from "@/components/ui";
 
 /** 彩度を落とした部屋の色の候補 */
@@ -108,6 +109,9 @@ export default function RoomsTab({ rooms, reload }: { rooms: RoomRow[]; reload: 
               </div>
             </div>
           </div>
+          {editing.id
+            ? <PhotoManager target={{ kind: "room", roomId: editing.id }} title="写真" hint="一般の予約画面で、教室名をタップすると出ます（公開中の教室だけ）。1枚 2MB まで・8枚まで。大きな写真は自動で縮小します。" />
+            : <p className="border-t border-neutral-200 pt-4 text-xs text-neutral-500">写真は、部屋を保存してから追加できます。</p>}
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={editing.is_hall} onChange={(e) => setEditing({ ...editing, is_hall: e.target.checked })} className="size-5 accent-[#2f55c4]" />
             ホール（ホール料金・追加楽器の料金を使う）

@@ -19,13 +19,15 @@ type Props = {
   onBooked: () => void;
   /** 駐車場が利用できない時間帯（定期レッスンの台数が多い時間）。読めないときは null（案内を出さない） */
   parkingBusy?: Span[] | null;
+  /** 入口から2階までの行き方（写真があるときだけ渡される） */
+  onGuide?: () => void;
 };
 
 const input = "h-12 w-full rounded-sm border border-neutral-300 bg-white px-3 text-[17px] outline-none placeholder:text-neutral-400 focus:border-accent focus:ring-1 focus:ring-accent";
 const labelCls = "mb-1.5 block text-sm font-semibold text-neutral-700";
 const PRESETS = [30, 60, 90, 120, 180];
 
-export default function BookingSheet({ selection, busy, range, room, source, onChange, onClose, onBooked, parkingBusy = null }: Props) {
+export default function BookingSheet({ selection, busy, range, room, source, onChange, onClose, onBooked, parkingBusy = null, onGuide }: Props) {
   const [name, setName] = useState("");
   const [school, setSchool] = useState("");
   const [sending, setSending] = useState(false);
@@ -175,6 +177,10 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
               ? "border-red-600 bg-red-50 text-red-800" : "border-neutral-400 bg-neutral-50 text-neutral-700"}`}>
               {touchesBusy(parkingBusy, start, end) ? PARKING_BUSY_MSG : PARKING_LINE_MSG}
             </p>
+          )}
+
+          {onGuide && (
+            <p className="mt-4"><button type="button" onClick={onGuide} data-testid="guide-link-sheet" className="text-sm font-semibold text-accent underline underline-offset-4">入口から2階までの行き方を見る</button></p>
           )}
 
           {error && <p className="mt-4 border-l-2 border-red-600 bg-red-50 px-3 py-2 text-[15px] text-red-800" role="alert">{error}</p>}

@@ -32,7 +32,7 @@ const PX = QW / 15;       // 1分あたり
  * 空いているところをクリック（タップ）で範囲を選ぶ。PC はマウスでドラッグもできる。
  * 予約ブロックは onItem があれば押せる（管理画面は編集、一般の画面は押せない）。
  */
-export default function Timeline({ rows, range, hours, now, selection, onPick, onItem, rules, scrollTo, topRow }: {
+export default function Timeline({ rows, range, hours, now, selection, onPick, onItem, onRoomTap, rules, scrollTo, topRow }: {
   rows: TLRow[];
   range: { open: number; close: number };
   /** その日の営業時間（外側は灰色。管理者は営業時間外も登録できる）。null は休業日 */
@@ -42,6 +42,8 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
   selection: (Span & { roomId: number }) | null;
   onPick: (roomId: number, span: Span) => void;
   onItem?: (id: number) => void;
+  /** 指定すると、部屋の名前を押せる（写真・説明のシートを開く用） */
+  onRoomTap?: (roomId: number) => void;
   rules?: PickRules;
   /** key が変わったとき（日付を変えたときなど）、minute の少し手前まで横スクロールする */
   scrollTo?: { key: string; minute: number };
@@ -165,10 +167,16 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
         {rows.map((row) => (
           <div key={row.id} className="flex h-14 border-b border-neutral-200 last:border-b-0" data-room={row.id}>
             <div className="sticky left-0 z-20 flex w-[var(--tl-label)] shrink-0 flex-col justify-center border-r border-neutral-200 bg-white px-2">
-              <p className="flex items-center gap-1 truncate text-sm font-semibold">
-                <span className="truncate">{row.name}</span>
-                {row.badge && <span className="shrink-0 text-[10px] font-normal text-neutral-500">{row.badge}</span>}
-              </p>
+              {(() => {
+                const inner = (<>
+                  <span className="truncate">{row.name}</span>
+                  {row.badge && <span className="shrink-0 text-[10px] font-normal text-neutral-500">{row.badge}</span>}
+                </>);
+                return onRoomTap
+                  ? <button type="button" data-room-name={row.id} onClick={() => onRoomTap(row.id)} aria-label={`${row.name}の写真・説明を見る`}
+                      className="flex items-center gap-1 truncate text-left text-sm font-semibold underline decoration-neutral-300 decoration-dotted underline-offset-4">{inner}</button>
+                  : <p className="flex items-center gap-1 truncate text-sm font-semibold">{inner}</p>;
+              })()}
               {row.note && <p className="truncate text-[10px] leading-tight text-neutral-500">{row.note}</p>}
             </div>
             <div

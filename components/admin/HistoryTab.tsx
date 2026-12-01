@@ -16,7 +16,7 @@ type Entry = {
 const TABLES: Record<string, string> = {
   reservations: "予約", rooms: "部屋", closures: "予約不可", business_hours: "営業時間",
   price_settings: "料金設定", hall_extras: "ホールの楽器", shop_settings: "集計の時間帯",
-  lessons: "定期レッスン", teachers: "講師", lesson_bills: "会場費の請求", visits: "来店予定", absences: "不在",
+  lessons: "定期レッスン", teachers: "講師", lesson_bills: "会場費の請求", visits: "来店予定", absences: "不在", room_photos: "教室の写真",
 };
 const ACTIONS = { insert: "追加", update: "変更", delete: "削除" } as const;
 /** 表示する項目と名前（ここにない列は履歴の画面には出さない。DB には残っている） */

@@ -8,6 +8,7 @@ import ClosuresTab from "@/components/admin/ClosuresTab";
 import PricesTab from "@/components/admin/PricesTab";
 import HistoryTab from "@/components/admin/HistoryTab";
 import AccountTab from "@/components/admin/AccountTab";
+import PhotoManager from "@/components/admin/PhotoManager";
 import TeachersTab from "@/components/admin/TeachersTab";
 import LessonSettingsTab from "@/components/admin/LessonSettings";
 import { Button, Field, Notice, SectionTitle, TimeSelect } from "@/components/ui";
@@ -17,6 +18,7 @@ const SUBS = [
   { key: "hours", label: "営業時間・休業日" },
   { key: "closures", label: "臨時休業・予約不可" },
   { key: "prices", label: "料金・楽器" },
+  { key: "guide", label: "行き方の写真" },
   { key: "teachers", label: "講師" },
   { key: "lessons", label: "定期レッスン" },
   { key: "history", label: "変更履歴" },
@@ -43,6 +45,12 @@ export default function SettingsTab({ rooms, reloadRooms, email }: { rooms: Room
         {sub === "hours" && (<><HoursTab /><WindowSettings /></>)}
         {sub === "closures" && <ClosuresTab rooms={rooms} />}
         {sub === "prices" && <PricesTab />}
+        {sub === "guide" && (
+          <div className="space-y-3 px-4 py-4 md:px-0">
+            <SectionTitle>入口から2階までの行き方</SectionTitle>
+            <PhotoManager target={{ kind: "guide" }} title="行き方の写真" hint="一般の予約画面の「入口から2階までの行き方を見る」に、この順番で出ます。説明文に「1. 入口を入って右の階段へ」のように順番を書くと分かりやすくなります。" />
+          </div>
+        )}
         {sub === "teachers" && <TeachersTab />}
         {sub === "lessons" && <LessonSettingsTab />}
         {sub === "account" && <AccountTab email={email} />}

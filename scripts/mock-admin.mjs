@@ -171,10 +171,44 @@ export async function openAdmin(page, url, { rooms = ROOMS, reservations = RESER
   await page.route(/\/rest\/v1\/rpc\/(move|unmove)_lesson_session/, (r) => r.fulfill({ status: 204, body: "" }));
   await page.route(/\/rest\/v1\/closures/, (r) => r.fulfill({ json: closures }));
   await page.route(/\/rest\/v1\/business_hours/, (r) => r.fulfill({ json: hours }));
+  await mockPhotos(page);   // 既定は写真なし（テストで必要なときは、あとから mockPhotos で上書きする）
   await page.goto(`${url}/admin`, { waitUntil: "networkidle" });
   await page.getByLabel("メールアドレス").fill("admin@example.com");
   await page.getByLabel("パスワード").fill("x");
   await page.getByRole("button", { name: "ログイン" }).click();
   await page.locator("[data-timeline]").waitFor();
   await page.waitForTimeout(300);
+}
+
+// ───────── 教室の写真（room_photos と Storage の偽物） ─────────
+const JPEG_1PX = Buffer.from("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=", "base64");
+/** 写真の一覧と Storage を偽物にする。state.rows が一覧、state.uploads が Storage へ置かれたファイル名、state.removed が消されたファイル名 */
+export async function mockPhotos(page, rows = [], { failList = false, failUpload = false } = {}) {
+  const state = { rows: rows.map((r) => ({ ...r })), uploads: [], removed: [], inserted: [], bodies: [], nextId: 1000 };
+  await page.route(/\/rest\/v1\/room_photos/, async (r) => {
+    const m = r.request().method(), u = r.request().url();
+    if (m === "GET") {
+      if (failList) return r.fulfill({ status: 500, json: { code: "XX000", message: "boom" } });
+      const kind = /kind=eq\.(\w+)/.exec(u)?.[1], room = /room_id=eq\.(\d+)/.exec(u)?.[1];
+      return r.fulfill({ json: state.rows.filter((x) => (!kind || x.kind === kind) && (!room || String(x.room_id) === room)).sort((a, b) => a.sort_order - b.sort_order || a.id - b.id) });
+    }
+    const id = Number(/id=eq\.(\d+)/.exec(u)?.[1]);
+    if (m === "POST") { const b = r.request().postDataJSON(); const row = { id: state.nextId++, ...b }; state.rows.push(row); state.inserted.push(b); return r.fulfill({ status: 201, body: "" }); }
+    if (m === "PATCH") { Object.assign(state.rows.find((x) => x.id === id) ?? {}, r.request().postDataJSON()); return r.fulfill({ status: 204, body: "" }); }
+    if (m === "DELETE") { state.rows = state.rows.filter((x) => x.id !== id); return r.fulfill({ status: 204, body: "" }); }
+    return r.fallback();
+  });
+  await page.route(/\/storage\/v1\/object\/public\/room-photos\//, (r) => r.fulfill({ status: 200, contentType: "image/jpeg", body: JPEG_1PX }));
+  await page.route(/\/storage\/v1\/object\/room-photos/, (r) => {
+    const m = r.request().method();
+    if (m === "POST") {
+      if (failUpload) return r.fulfill({ status: 413, json: { statusCode: "413", error: "Payload too large", message: "The object exceeded the maximum allowed size" } });
+      state.bodies.push(r.request().postDataBuffer());
+      state.uploads.push(decodeURIComponent(new URL(r.request().url()).pathname.replace(/^.*\/object\/room-photos\//, "")));
+      return r.fulfill({ json: { Key: "room-photos/x", Id: "x" } });
+    }
+    if (m === "DELETE") { const b = r.request().postDataJSON(); state.removed.push(...(b?.prefixes ?? [])); return r.fulfill({ json: [] }); }
+    return r.fallback();
+  });
+  return state;
 }

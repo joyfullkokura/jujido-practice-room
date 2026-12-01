@@ -44,12 +44,17 @@ async function cleanup() {
   const c = createClient(e.NEXT_PUBLIC_SUPABASE_URL, e.NEXT_PUBLIC_SUPABASE_KEY, { auth: { persistSession: false } });
   const { error: le } = await c.auth.signInWithPassword({ email: e.TEST_ADMIN_EMAIL, password: e.TEST_ADMIN_PASSWORD });
   if (le) return console.log(`\n⚠ テストデータを消せませんでした（管理者でログインできない：${le.message}）`);
+  // Storage の __TEST__/ のファイルは API で消す（SQL で行だけ消すと実体が残るため）
+  const lst = await c.storage.from("room-photos").list("__TEST__", { limit: 1000 });
+  if (!lst.error && (lst.data ?? []).length) await c.storage.from("room-photos").remove(lst.data.map((x) => `__TEST__/${x.name}`));
+  const lst2 = await c.storage.from("room-photos").list("__TEST__", { limit: 1000 });
+  if (!lst.error) check("テストで置いた写真ファイルは Storage に残っていない", (lst2.data ?? []).length === 0, `${(lst2.data ?? []).length}件`);
   const { data, error } = await c.rpc("delete_test_data");
   if (error?.code === "PGRST202") console.log("\n⚠ migration 011 が未実行のため、テストデータは残っています（delete_test_data がない）");
   else if (error) { ng++; console.log(`❌ テストデータの削除に失敗  (${error.code} ${error.message})`); }
   else {
     const d = data?.[0] ?? {};
-    console.log(`\n--- 後片付け：予約 ${d.n_reservations}件・予約不可 ${d.n_closures}件・部屋 ${d.n_rooms}件・楽器 ${d.n_hall_extras}件・会場費の請求 ${d.n_bills ?? 0}件・来店予定 ${d.n_visits ?? 0}件・不在 ${d.n_absences ?? 0}件 を削除`);
+    console.log(`\n--- 後片付け：予約 ${d.n_reservations}件・予約不可 ${d.n_closures}件・部屋 ${d.n_rooms}件・楽器 ${d.n_hall_extras}件・会場費の請求 ${d.n_bills ?? 0}件・来店予定 ${d.n_visits ?? 0}件・不在 ${d.n_absences ?? 0}件・写真の行 ${d.n_photos ?? 0}件 を削除`);
     const left = (await c.from("reservations").select("id").eq("name", "__TEST__").gte("start_at", "2099-01-01T00:00:00+09:00").limit(1)).data ?? [];
     check("テストで作った予約は残っていない", left.length === 0, `${left.length}件`);
     const leftC = (await c.from("closures").select("id").eq("reason", "__TEST__").limit(1)).data ?? [];
@@ -1262,6 +1267,113 @@ if (!has004) {
 
 
     }
+
+    // ───────── 教室の写真（migration 019）：Storage と room_photos の権限。ファイル・行は __TEST__/ 配下だけ ─────────
+    {
+      const probe = await a.from("room_photos").select("id").limit(1);
+      if (probe.error) {
+        console.log("\n⚠ migration 019 が未実行のため、教室の写真のテストはスキップ");
+      } else {
+        console.log("--- 教室の写真（migration 019）：Storage と room_photos の権限");
+        const B = a.storage.from("room-photos");
+        const JPG = Buffer.from("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=", "base64");
+        const pub = (p) => `${env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/room-photos/${p}`;
+        const ok1 = "__TEST__/ok.jpg";
+        r = await B.upload(ok1, JPG, { contentType: "image/jpeg", upsert: true });
+        check("管理者は写真をアップロードできる", !r.error, desc(r));
+        r = await fetch(pub(ok1));
+        check("一般の人は、公開 URL で写真を見られる（ログイン不要）", r.status === 200 && (r.headers.get("content-type") ?? "").includes("image/jpeg"), String(r.status));
+
+        // 一般の人・管理者でない人：書けない・消せない・一覧も取れない
+        const anonB = sb.storage.from("room-photos");
+        r = await anonB.upload("__TEST__/anon.jpg", JPG, { contentType: "image/jpeg" });
+        check("一般の人は Storage にアップロードできない", !!r.error, desc(r));
+        r = await anonB.upload(ok1, JPG, { contentType: "image/jpeg", upsert: true });
+        check("一般の人は、既にある写真を上書きもできない", !!r.error, desc(r));
+        await anonB.remove([ok1]);
+        check("一般の人は写真を削除できない（消そうとしても、ファイルは残る）", (await fetch(pub(ok1))).status === 200);
+        r = await anonB.list("__TEST__");
+        check("一般の人は、バケットの一覧を取れない（ファイルを探して列挙できない）", !!r.error || (r.data ?? []).length === 0, desc(r));
+        r = await B.list("__TEST__");
+        check("管理者は、バケットの一覧を取れる", !r.error && (r.data ?? []).some((x) => x.name === "ok.jpg"), desc(r));
+
+        // 形式・大きさの制限（バケットの設定）
+        r = await B.upload("__TEST__/note.txt", Buffer.from("hello"), { contentType: "text/plain" });
+        check("写真以外（text/plain）は、管理者でもアップロードできない", !!r.error, desc(r));
+        r = await B.upload("__TEST__/x.png", JPG, { contentType: "image/png" });
+        check("JPEG・WebP 以外（PNG）は、管理者でもアップロードできない（画面側で JPEG に変換してから送る）", !!r.error, desc(r));
+        r = await B.upload("__TEST__/huge.jpg", Buffer.concat([JPG, Buffer.alloc(2 * 1024 * 1024 + 1024)]), { contentType: "image/jpeg" });
+        check("2MB を超える写真は、管理者でもアップロードできない", !!r.error, desc(r));
+        r = await B.upload("__TEST__/w.webp", JPG, { contentType: "image/webp", upsert: true });
+        check("WebP は受け付ける", !r.error, desc(r));
+
+        // room_photos：一覧の行
+        const priv = (await a.from("rooms").insert({ name: "__TEST__", color: "#6b6b6b", is_public: false, sort_order: 999 }).select("id")).data?.[0]?.id;
+        const row = (o = {}) => ({ room_id: priv, kind: "room", path: "__TEST__/row1.jpg", thumb_path: "__TEST__/row1_t.jpg", caption: "__TEST__", sort_order: 0, ...o });
+        r = await a.from("room_photos").insert(row()).select("id");
+        const pid = r.data?.[0]?.id;
+        check("管理者は写真の行を追加できる（非公開のテスト部屋）", !!pid, desc(r));
+        r = await sb.from("room_photos").select("id").eq("id", pid);
+        check("一般の人には、非公開の部屋の写真は見えない", !r.error && (r.data ?? []).length === 0, desc(r));
+        r = await sb.from("room_photos").select("id").eq("kind", "guide").limit(1);
+        check("一般の人は、行き方の写真の一覧を読める（エラーにならない）", !r.error, desc(r));
+        r = await sb.from("room_photos").select("id").eq("kind", "room").limit(1);
+        check("一般の人は、公開中の教室の写真の一覧を読める（エラーにならない）", !r.error, desc(r));
+        r = await sb.from("room_photos").insert(row({ path: "__TEST__/anon.jpg" }));
+        check("一般の人は写真の行を追加できない", !!r.error, desc(r));
+        r = await sb.from("room_photos").update({ caption: "x" }).eq("id", pid).select();
+        check("一般の人は写真の説明を変えられない", denied(r), desc(r));
+        r = await sb.from("room_photos").delete().eq("id", pid).select();
+        check("一般の人は写真の行を削除できない", denied(r), desc(r));
+        check("（上の操作のあと、行は変わらず残っている）", (await a.from("room_photos").select("caption").eq("id", pid).single()).data?.caption === "__TEST__");
+        r = await a.from("room_photos").update({ path: "__TEST__/other.jpg" }).eq("id", pid);
+        check("管理者でも、写真のファイルの場所（path）は書き換えられない（列の権限）", !!r.error, desc(r));
+        r = await a.from("room_photos").insert(row({ kind: "guide", path: "__TEST__/g.jpg" }));
+        check("行き方の写真に教室は付けられない（kind=guide で room_id あり）", !!r.error, desc(r));
+        r = await a.from("room_photos").insert(row({ room_id: null, path: "__TEST__/n.jpg" }));
+        check("教室の写真には教室が必要（kind=room で room_id なし）", !!r.error, desc(r));
+        r = await a.from("room_photos").insert(row({ path: "../evil.jpg" }));
+        check("ファイルの場所に使えない文字（..・空白など）は拒否される", !!r.error, desc(r));
+
+        // 枚数の上限（8枚）
+        for (let i = 2; i <= 8; i++) await a.from("room_photos").insert(row({ path: `__TEST__/row${i}.jpg`, thumb_path: null, sort_order: i }));
+        r = await a.from("room_photos").insert(row({ path: "__TEST__/row9.jpg", thumb_path: null, sort_order: 9 }));
+        check("1つの教室の写真は8枚まで（9枚目は DB が拒否 23514）", r.error?.code === "23514", desc(r));
+
+        // 管理者でないユーザー
+        const { c: u11 } = await login(env.TEST_USER_EMAIL, env.TEST_USER_PASSWORD);
+        if ((await u11.rpc("is_admin")).data === false) {
+          const uB = u11.storage.from("room-photos");
+          r = await uB.upload("__TEST__/user.jpg", JPG, { contentType: "image/jpeg" });
+          check("管理者でないユーザーは Storage にアップロードできない", !!r.error, desc(r));
+          r = await uB.upload(ok1, JPG, { contentType: "image/jpeg", upsert: true });
+          check("管理者でないユーザーは、既にある写真を上書きできない", !!r.error, desc(r));
+          await uB.remove([ok1]);
+          check("管理者でないユーザーは写真を削除できない（ファイルは残る）", (await fetch(pub(ok1))).status === 200);
+          r = await uB.list("__TEST__");
+          check("管理者でないユーザーは、バケットの一覧を取れない", !!r.error || (r.data ?? []).length === 0, desc(r));
+          r = await u11.from("room_photos").select("id").eq("id", pid);
+          check("管理者でないユーザーにも、非公開の部屋の写真は見えない", !r.error && (r.data ?? []).length === 0, desc(r));
+          r = await u11.from("room_photos").insert(row({ path: "__TEST__/user.jpg" }));
+          check("管理者でないユーザーは写真の行を追加できない", !!r.error, desc(r));
+          r = await u11.from("room_photos").update({ caption: "x" }).eq("id", pid).select();
+          check("管理者でないユーザーは写真の説明を変えられない", denied(r), desc(r));
+          r = await u11.from("room_photos").delete().eq("id", pid).select();
+          check("管理者でないユーザーは写真の行を削除できない", denied(r), desc(r));
+          check("（上の操作のあとも、行は残っている）", (await a.from("room_photos").select("id").eq("id", pid)).data?.length === 1);
+        }
+        await u11.auth.signOut();
+
+        // 管理者：説明の変更と削除（先にファイル、あとで行）
+        r = await a.from("room_photos").update({ caption: "__TEST__2" }).eq("id", pid).select();
+        check("管理者は写真の説明を変えられる", r.data?.[0]?.caption === "__TEST__2", desc(r));
+        r = await B.remove([ok1]);
+        check("管理者は写真のファイルを削除できる", !r.error && (await fetch(pub(ok1))).status !== 200, desc(r));
+        r = await a.from("room_photos").delete().eq("id", pid).select();
+        check("管理者は写真の行を削除できる", (r.data ?? []).length === 1, desc(r));
+      }
+    }
+
     r = await a.from("admins").insert({ user_id: "00000000-0000-0000-0000-000000000000" });
     check("管理者でも API から管理者を追加できない（SQL Editor のみ）", !!r.error, desc(r));
     await a.auth.signOut();

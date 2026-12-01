@@ -5,6 +5,7 @@ import { addDays, fmtDate, fromISO, nowJST } from "@/lib/date";
 import { CATEGORIES, CATEGORY_KEYS, isActive } from "@/lib/booking";
 import { useShopCalendar } from "@/lib/useShopCalendar";
 import { DEFAULT_LESSON_SETTINGS, describe, explain, fetchLessonSettings, fetchReservations, fetchTeachers, fetchWindow, type LessonSettings, type ReservationRow, type RoomRow } from "@/lib/admin";
+import { RoomInfoSheet } from "@/components/PhotoViewer";
 import { countsParking, fetchShopDay, parkingRuns, visitGroups, type AbsenceRow, type VisitRow } from "@/lib/shopRow";
 import { AbsenceSheet, ROW_H, ShopRowContent, VisitSheet } from "@/components/admin/ShopRow";
 import Timeline, { type TLRow } from "@/components/Timeline";
@@ -24,6 +25,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
   const [rows, setRows] = useState<ReservationRow[]>([]);
   const [error, setError] = useState("");
   const [failed, setFailed] = useState(false);
+  const [infoRoom, setInfoRoom] = useState<number | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [editing, setEditing] = useState<Draft | null>(null);
   const [moving, setMoving] = useState<MoveTarget | null>(null);
@@ -132,7 +134,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
       )}
 
       {!failed && <>
-      <Timeline rows={tlRows} range={range} hours={hours} now={date === now.date ? now.min : null}
+      <Timeline rows={tlRows} onRoomTap={(id) => setInfoRoom(id)} range={range} hours={hours} now={date === now.date ? now.min : null}
         scrollTo={{ key: date, minute: date === now.date ? now.min - 60 : (hours?.open ?? range.open) }}
         selection={editing && !editing.id && editing.date === date ? { roomId: editing.room_id, start: editing.start, end: editing.end } : null}
         onPick={(roomId, s) => open({ room_id: roomId, ...s })}
@@ -171,6 +173,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
 
       </>}
 
+      {infoRoom != null && rooms.find((r) => r.id === infoRoom) && <RoomInfoSheet room={rooms.find((r) => r.id === infoRoom)!} onClose={() => setInfoRoom(null)} />}
       {editing && (
         <BookingEditor initial={editing} rooms={rooms} others={rows} hoursOf={hoursOf} closedOf={closedOf} range={range}
           onClose={() => setEditing(null)} onMove={(t) => { setEditing(null); setMoving(t); }}
