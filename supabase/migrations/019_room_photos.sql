@@ -39,6 +39,10 @@ create table if not exists room_photos (
   created_at timestamptz not null default now(),
   check ((kind = 'room') = (room_id is not null))
 );
+-- ファイルの場所に「..」や先頭の「/」は使えない（上の check の文字だけでは「../」が通ってしまうため、あとから足す。何度実行しても同じ）
+alter table room_photos drop constraint if exists room_photos_path_safe;
+alter table room_photos add constraint room_photos_path_safe
+  check (path !~ '\.\.' and path !~ '^/' and (thumb_path is null or (thumb_path !~ '\.\.' and thumb_path !~ '^/')));
 create index if not exists room_photos_room_idx on room_photos (room_id, sort_order, id);
 
 alter table room_photos enable row level security;

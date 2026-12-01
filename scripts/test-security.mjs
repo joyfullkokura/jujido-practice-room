@@ -1368,7 +1368,7 @@ if (!has004) {
         r = await a.from("room_photos").update({ caption: "__TEST__2" }).eq("id", pid).select();
         check("管理者は写真の説明を変えられる", r.data?.[0]?.caption === "__TEST__2", desc(r));
         r = await B.remove([ok1]);
-        check("管理者は写真のファイルを削除できる", !r.error && (await fetch(pub(ok1))).status !== 200, desc(r));
+        check("管理者は写真のファイルを削除できる", !r.error && (r.data ?? []).length === 1 && !((await B.list("__TEST__")).data ?? []).some((x) => x.name === "ok.jpg"), desc(r));
         r = await a.from("room_photos").delete().eq("id", pid).select();
         check("管理者は写真の行を削除できる", (r.data ?? []).length === 1, desc(r));
       }
