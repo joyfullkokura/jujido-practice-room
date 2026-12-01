@@ -1083,6 +1083,7 @@ if (!has004) {
         check("対象のない月は何も作らない", !r.error && r.data?.[0]?.created === 0 && r.data?.[0]?.existing === 0 && r.data?.[0]?.skipped === 0, JSON.stringify(r.data?.[0]));
 
         // 定期レッスンのあとからの変更は、作った請求を変えない
+        const lessonY = (await a.from("lessons").select("id").eq("course", "__T_Y__")).data?.[0]?.id;
         await a.rpc("update_lesson", { p_id: lessonY, p_fields: lf({ course: "__T_Y__", plan_count: 3, monthly_fee: 20000, venue_rate: null, venue_fee: 5000, parking: 0 }) });
         r = await a.rpc("generate_lesson_bills", { p_month: monthB });
         const billY2 = (await billsOf()).find((x) => x.course === "__T_Y__");
