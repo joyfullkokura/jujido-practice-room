@@ -1219,7 +1219,7 @@ if (!has004) {
         r = await a.from("reservations").insert({ room_id: third15, start_at: at("16:00", dS), end_at: at("17:00", dS), name: "__TEST__", category: "rental", parking: 1 }).select("id");
         check("通常レッスン以外の区分に台数は入れられない (23514)", r.error?.code === "23514", desc(r));
         r = await a.from("reservations").insert({ room_id: third15, start_at: at("16:00", dS), end_at: at("17:00", dS), name: "__TEST__", category: "lesson", parking: 21 }).select("id");
-        check("台数は20台まで (23514)", r.error?.code === "23514", desc(r));
+        check("21台は拒否（列の制限 23514 か、駐車場の上限 PK001 のどちらかで止まる。上限の判定のほうが先に働く）", r.error?.code === "23514" || r.error?.code === "PK001", desc(r));
         r = await sb.from("reservations").update({ parking: 1 }).eq("id", s1).select();
         check("一般の人は台数を書き込めない", denied(r), desc(r));
         r = await a.from("reservations").update({ lesson_id: 1 }).eq("id", s1).select();
