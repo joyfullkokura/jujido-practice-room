@@ -54,6 +54,12 @@ export default function LessonsTab({ rooms, skipped, attention, onChanged }: {
   const room = (id: number) => rooms.find((r) => r.id === id)?.name ?? String(id);
   const reload = () => { load(); onChanged(); };
   const unset = (l: LessonRow) => l.plan_count == null || l.monthly_fee == null;
+  // 終了済み（終了日が過ぎたもの）は、初期状態では一覧から隠す。月末の確定・会場費の請求は、終了済みの過去分も今までどおり扱う（list を使う）
+  const today = nowJST().date;
+  const [showEnded, setShowEnded] = useState(false);
+  const isEnded = (l: LessonRow) => !!l.ends_on && l.ends_on < today;
+  const endedCount = list.filter(isEnded).length;
+  const shownList = list.filter((l) => !isEnded(l)).concat(showEnded ? list.filter(isEnded) : []);
 
   return (
     <div className="space-y-4 px-4 py-4 md:px-0">
@@ -92,8 +98,8 @@ export default function LessonsTab({ rooms, skipped, attention, onChanged }: {
       )}
 
       <ul className="divide-y divide-neutral-200 border-y border-neutral-200" aria-label="定期レッスン一覧">
-        {list.map((l) => (
-          <li key={l.id}>
+        {shownList.map((l) => (
+          <li key={l.id} data-ended={isEnded(l) || undefined} className={isEnded(l) ? "opacity-55" : ""}>
             <button type="button" onClick={() => setEditing(formOf(l))} className="grid w-full gap-x-3 gap-y-0.5 py-3 text-left md:grid-cols-[11rem_9rem_1fr_14rem] md:items-center">
               <span className="flex items-center gap-2 text-sm font-semibold">
                 {l.student_name}
@@ -110,8 +116,13 @@ export default function LessonsTab({ rooms, skipped, attention, onChanged }: {
             </button>
           </li>
         ))}
-        {!list.length && !error && <li className="py-8 text-center text-sm text-neutral-500">定期レッスンはまだありません</li>}
+        {!shownList.length && !error && <li className="py-8 text-center text-sm text-neutral-500">{list.length ? "継続中の定期レッスンはありません" : "定期レッスンはまだありません"}</li>}
       </ul>
+      {endedCount > 0 && (
+        <Button className="h-10" aria-pressed={showEnded} onClick={() => setShowEnded((v) => !v)} data-testid="toggle-ended">
+          {showEnded ? `終了したレッスンを隠す（${endedCount}件）` : `終了したレッスンを表示（${endedCount}件）`}
+        </Button>
+      )}
 
       </>}
 

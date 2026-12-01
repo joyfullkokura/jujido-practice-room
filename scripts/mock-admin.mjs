@@ -80,6 +80,8 @@ export const LESSONS = [
   L(2, { student_name: "旧 定期 太郎", room_id: 4, weekday: 3, start_time: "15:00:00", end_time: "16:00:00", starts_on: "2026-09-02", ends_on: "2026-12-23", hold_until: "2026-12-23", auto_extend: false }),
   L(3, { student_name: "鈴木 次郎", teacher: "三吉", course: "ギター", room_id: 4, weekday: 3, start_time: "17:00:00", end_time: "18:00:00",
     plan_count: 2, monthly_fee: 8000, venue_rate: 25, venue_fee: 2000, parking: 1 }),
+  // 終了済み（終了日が過ぎた）定期：一覧では初期状態で隠れる。月末の確定・会場費の請求では、過去分を今までどおり扱う
+  L(5, { student_name: "終了 花子", teacher: "高山", course: "ピアノ", room_id: 4, weekday: 2, start_time: "18:00:00", end_time: "19:00:00", plan_count: 4, monthly_fee: 10000, venue_rate: 20, venue_fee: 2000, starts_on: "2026-04-07", ends_on: "2026-10-31", hold_until: "2026-10-31", auto_extend: false }),
 ];
 /** create_lesson のモック：1回目と3〜4回目は仮押さえできる、2回目は重複、3回目は定休日。駐車場 6台以上は「上限超え」 */
 export const lessonPlan = (b) => {
@@ -112,6 +114,8 @@ export const SESSIONS = [
   ...["2026-12-04", "2026-12-11", "2026-12-25"].map((d) => S(1, 3, d, "16:00", "17:00", "山本 花")),
   // 12/18 の回は 12/19(土) 10:00 へ臨時変更済み
   S(1, 3, "2026-12-19", "10:00", "11:00", "山本 花", { status: "confirmed", moved_from: t("16:00", "2026-12-18"), moved_from_room: 3 }),
+  // 終了済みの定期（終了 花子）の過去の回：10月に2回（月末の確定・請求では、一覧から隠れていても扱える）
+  ...["2026-10-06", "2026-10-13"].map((d) => S(5, 4, d, "18:00", "19:00", "終了 花子", { status: "used" })),
   ...["2026-11-04", "2026-11-11", "2026-11-18", "2026-11-25"].map((d) => S(3, 4, d, "17:00", "18:00", "鈴木 次郎", { status: "used" })),
   ...["2026-12-02", "2026-12-09", "2026-12-16", "2026-12-23", "2026-12-30"].map((d) => S(3, 4, d, "17:00", "18:00", "鈴木 次郎")),
 ];

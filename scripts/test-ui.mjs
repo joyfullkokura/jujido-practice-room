@@ -657,7 +657,14 @@ async function trackPoint(page, room, time) {
   const items = page.getByRole("list", { name: "定期レッスン一覧" }).locator("li");
   const text = async (i) => (await items.nth(i).textContent()) ?? "";
 
-  check("定期レッスンが一覧に並ぶ（3件）", await items.count() === 3);
+  check("定期レッスンが一覧に並ぶ（継続中の3件。終了済みの「終了 花子」は初期状態では隠れている）", await items.count() === 3 && !((await page.getByRole("list", { name: "定期レッスン一覧" }).textContent()) ?? "").includes("終了 花子"));
+  const tg = page.getByTestId("toggle-ended");
+  check("一覧の下に「終了したレッスンを表示（1件）」がある", ((await tg.textContent()) ?? "").trim() === "終了したレッスンを表示（1件）");
+  await tg.click();
+  check("押すと、終了済みが薄い色で出る（4件・終了日のバッジつき）。もう一度押すと隠れる",
+    await items.count() === 4 && await page.locator('li[data-ended]').count() === 1 && ((await page.locator('li[data-ended]').textContent()) ?? "").includes("終了 花子") && ((await page.locator('li[data-ended]').textContent()) ?? "").includes("終了 10/31")
+    && Number(await page.locator('li[data-ended]').evaluate((el) => getComputedStyle(el).opacity)) < 0.8
+    && await (async () => { await tg.click(); return (await items.count()) === 3 && ((await tg.textContent()) ?? "").includes("表示（1件）"); })());
   const t0 = await text(0);
   check("曜日・時間・部屋・講師・コース・プラン・月謝・会場費・駐車場が出る",
     ["山本 花", "毎週金曜", "16:00〜17:00", "L-1", "高山先生", "ピアノ初級", "月4回", "月謝 ¥12,000", "会場費 ¥3,000（25%）", "駐車場 2台"].every((x) => t0.includes(x)), t0);
@@ -803,6 +810,12 @@ async function trackPoint(page, room, time) {
 
   console.log("--- 管理画面：月末の確定（✓の付け外し）");
   await page.getByRole("button", { name: "月末の確定", exact: true }).click();
+  await page.waitForTimeout(500);
+  // 一覧から隠れている終了済みの定期も、過去の月の確定では今までどおり出る（10月の2回）
+  await page.getByRole("button", { name: "前の月" }).click(); await page.getByRole("button", { name: "前の月" }).click();
+  await page.waitForTimeout(500);
+  check("終了済みの定期（終了 花子）の過去分（2026年10月・2回）は、月末の確定にも出る", await page.getByText("2026年10月").count() === 1 && await page.locator('li[data-lesson="5"]').count() === 1, "");
+  await page.getByRole("button", { name: "次の月" }).click(); await page.getByRole("button", { name: "次の月" }).click();
   await page.waitForTimeout(500);
   check("初期の月は翌月（2026年12月）", await page.getByText("2026年12月").count() === 1);
   const sum = (await page.getByTestId("month-summary").textContent()) ?? "";
