@@ -1162,6 +1162,68 @@ async function trackPoint(page, room, time) {
   await ctx.close();
 }
 
+// ───────── 通信の失敗・遅い通信（本番でしか起きない部分）：画面を固めない・空にしない ─────────
+{
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  let dialogs = 0;
+  page.on("dialog", (d) => { dialogs++; d.dismiss(); });
+  await openAdmin(page, url);
+  console.log("--- 管理画面：通信の失敗");
+
+  // 1. 予約表：読み込みに失敗したら、予約を空にせず、予約表を止めて「再読み込み」を出す
+  const failRes = (r) => r.request().method() === "GET" ? r.fulfill({ status: 500, json: { code: "XX000", message: "boom" } }) : r.fallback();
+  await page.route(/\/rest\/v1\/reservations/, failRes);
+  await page.getByRole("button", { name: "次の日" }).click();
+  await page.waitForTimeout(500);
+  check("予約の読み込みに失敗すると「読み込めませんでした」と再読み込みが出て、予約表（空きに見える枠）は出ない",
+    await page.getByTestId("day-load-failed").isVisible() && await page.locator("[data-timeline]").count() === 0);
+  check("そのあいだ「新規予約」は押せない", await page.getByRole("button", { name: "新規予約" }).isDisabled());
+  await page.unroute(/\/rest\/v1\/reservations/, failRes);
+  await page.getByRole("button", { name: "再読み込み" }).click();
+  await page.waitForTimeout(500);
+  check("「再読み込み」で成功すれば、予約表が戻る", await page.getByTestId("day-load-failed").count() === 0 && await page.locator("[data-timeline]").count() === 1);
+
+  // 2. 予約表の「取り消す」（キャンセルの取り消し）が失敗：alert ではなく画面の中にエラー
+  await page.getByRole("button", { name: "今日" }).click();
+  await page.waitForTimeout(400);
+  const failPatch = (r) => r.request().method() === "PATCH" ? r.fulfill({ status: 403, json: { code: "42501", message: "denied" } }) : r.fallback();
+  await page.route(/\/rest\/v1\/reservations/, failPatch);
+  await page.getByRole("button", { name: "取り消す" }).first().click();
+  await page.waitForTimeout(400);
+  check("予約表の「取り消す」が失敗すると、画面の中にエラーが出る（alert は出ない）", await page.getByText(/権限|できません|失敗|エラー/).count() >= 1 && dialogs === 0, `dialogs=${dialogs}`);
+
+  // 3. 一覧の状態変更が失敗：同じく画面の中にエラー
+  await page.getByRole("button", { name: "一覧・CSV" }).click();
+  await page.waitForTimeout(500);
+  await page.getByRole("button", { name: "取り消す" }).first().click();
+  await page.waitForTimeout(400);
+  check("一覧の状態変更が失敗すると、画面の中にエラーが出る（alert は出ない）", await page.getByText(/権限|できません|失敗|エラー/).count() >= 1 && dialogs === 0, `dialogs=${dialogs}`);
+  await ctx.close();
+}
+{
+  // 4. 管理者の確認（is_admin）が通信できないとき：「管理者ではありません」ではなく「通信できませんでした」と再試行
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  let hold = true;
+  const slowFail = async (r) => { if (hold) { await new Promise((x) => setTimeout(x, 700)); return r.abort("failed"); } return r.fallback(); };
+  await page.route(/\/rest\/v1\/rpc\/is_admin/, slowFail);
+  await page.reload({ waitUntil: "commit" });
+  await page.waitForTimeout(300);
+  check("確認の返事を待つあいだは「読み込み中…」が出る（白い画面にしない）", await page.getByRole("status").getByText("読み込み中…").count() === 1 || await page.getByText("読み込み中…").count() === 1);
+  await page.getByRole("heading", { name: "通信できませんでした" }).waitFor();
+  check("通信エラーのときは「管理者ではありません」とは出さず、「通信できませんでした」と再試行ボタンが出る",
+    await page.getByText("管理者ではありません").count() === 0 && await page.getByRole("button", { name: "再試行" }).count() === 1);
+  hold = false;
+  await page.getByRole("button", { name: "再試行" }).click();
+  await page.locator("[data-timeline]").waitFor();
+  check("再試行で通信できれば、管理画面に入れる", await page.locator("[data-timeline]").count() === 1);
+  await ctx.close();
+}
+
 await browser.close();
 console.log(`\n結果: ${ok} 件OK / ${ng} 件NG`);
 process.exit(ng ? 1 : 0);

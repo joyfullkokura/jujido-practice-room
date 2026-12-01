@@ -30,22 +30,40 @@ type Tab = (typeof TABS)[number]["key"];
 export default function AdminPage() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
+  // 通信できなかったとき（「管理者ではない」とは別に扱う）。retry を増やすともう一度読む
+  const [netError, setNetError] = useState(false);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    setNetError(false);
+    supabase.auth.getSession().then(({ data }) => setSession(data.session), () => setNetError(true));
     const { data } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
     return () => data.subscription.unsubscribe();
-  }, []);
+  }, [retry]);
 
   // 管理者かどうかは DB の is_admin() で確認（画面の表示を切り替えるだけ。実際の権限は RLS が判定）
   useEffect(() => {
     if (!session) { setIsAdmin(null); return; }
-    supabase.rpc("is_admin").then(({ data }) => setIsAdmin(data === true));
-  }, [session]);
+    setNetError(false);
+    supabase.rpc("is_admin").then(
+      ({ data, error }) => { if (error) setNetError(true); else setIsAdmin(data === true); },
+      () => setNetError(true),
+    );
+  }, [session, retry]);
 
-  if (session === undefined) return <div className="min-h-dvh bg-white" />;
+  if (netError) {
+    return (
+      <Centered>
+        <h1 className="text-lg font-bold">通信できませんでした</h1>
+        <p className="mt-2 text-sm text-neutral-600">電波の良い場所で、もう一度お試しください。</p>
+        <Button variant="primary" className="mt-6 w-full" onClick={() => { setSession(undefined); setIsAdmin(null); setRetry((n) => n + 1); }}>再試行</Button>
+      </Centered>
+    );
+  }
+  if (session === undefined || (session && isAdmin === null)) {
+    return <div role="status" className="flex min-h-dvh items-center justify-center bg-white text-sm text-neutral-500">読み込み中…</div>;
+  }
   if (!session) return <Login />;
-  if (isAdmin === null) return <div className="min-h-dvh bg-white" />;
   if (!isAdmin) {
     return (
       <Centered>

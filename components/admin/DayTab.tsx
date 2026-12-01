@@ -23,6 +23,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
   const [date, setDate] = useState(() => nowJST().date);
   const [rows, setRows] = useState<ReservationRow[]>([]);
   const [error, setError] = useState("");
+  const [failed, setFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [editing, setEditing] = useState<Draft | null>(null);
   const [moving, setMoving] = useState<MoveTarget | null>(null);
@@ -48,7 +49,10 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
 
   const load = useCallback(async () => {
     const { data, error } = await fetchReservations(date, date);
+    // 読み込みに失敗したときは、予約を空にしない（空きに見えて二重に入れてしまうのを防ぐ）。予約表を止めて、再読み込みを出す
     setError(error ? explain(error) : "");
+    setFailed(!!error);
+    if (error) return;
     setRows(data ?? []);
     setShop(await fetchShopDay(date));
   }, [date]);
@@ -80,7 +84,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
 
   const undo = async (r: ReservationRow) => {
     const { error } = await supabase.from("reservations").update({ status: "confirmed" }).eq("id", r.id);
-    if (error) return alert(explain(error));
+    if (error) return setError(explain(error));
     setReloadKey((k) => k + 1);
   };
 
@@ -97,13 +101,13 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
           <Button className="rounded-r-none px-3" aria-label="前の日" onClick={() => setDate((d) => addDays(d, -1))}>‹</Button>
           <Button className="-ml-px rounded-l-none px-3" aria-label="次の日" onClick={() => setDate((d) => addDays(d, 1))}>›</Button>
         </div>
-        <Button variant="primary" onClick={() => open({ room_id: rooms[0]?.id ?? 0, start: hours?.open ?? 600, end: (hours?.open ?? 600) + 60 })} disabled={!rooms.length}>
+        <Button variant="primary" onClick={() => open({ room_id: rooms[0]?.id ?? 0, start: hours?.open ?? 600, end: (hours?.open ?? 600) + 60 })} disabled={!rooms.length || failed}>
           新規予約
         </Button>
         {shop && (
           <>
-            <Button onClick={() => setVisitUi({ min: now.date === date ? Math.ceil(now.min / 15) * 15 : 15 * 60, items: [] })}>来店予定を追加</Button>
-            <Button onClick={() => setAbsenceUi("new")}>不在を追加</Button>
+            <Button disabled={failed} onClick={() => setVisitUi({ min: now.date === date ? Math.ceil(now.min / 15) * 15 : 15 * 60, items: [] })}>来店予定を追加</Button>
+            <Button disabled={failed} onClick={() => setAbsenceUi("new")}>不在を追加</Button>
           </>
         )}
         <span className="ml-auto text-sm font-semibold tabular-nums">
@@ -119,7 +123,15 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
         <li className="flex items-center gap-1.5"><i className="h-3 w-3 rounded-xs bg-neutral-100" />営業時間外</li>
       </ul>
       {error && <div className="mx-4 mb-3 md:mx-0"><Notice>{error}</Notice></div>}
+      {failed && (
+        <div className="mx-4 my-6 border border-neutral-200 p-6 text-center md:mx-0" data-testid="day-load-failed">
+          <p className="text-sm font-semibold">この日の予約を読み込めませんでした</p>
+          <p className="mt-1 text-xs text-neutral-500">読み込めるまで、予約の追加・変更はできません（空いているように見えても、予約が入っている場合があります）。</p>
+          <Button variant="primary" className="mt-4" onClick={() => setReloadKey((k) => k + 1)}>再読み込み</Button>
+        </div>
+      )}
 
+      {!failed && <>
       <Timeline rows={tlRows} range={range} hours={hours} now={date === now.date ? now.min : null}
         scrollTo={{ key: date, minute: date === now.date ? now.min - 60 : (hours?.open ?? range.open) }}
         selection={editing && !editing.id && editing.date === date ? { roomId: editing.room_id, start: editing.start, end: editing.end } : null}
@@ -154,6 +166,8 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
           </ul>
         </div>
       )}
+
+      </>}
 
       {editing && (
         <BookingEditor initial={editing} rooms={rooms} others={rows} hoursOf={hoursOf} closedOf={closedOf} range={range}

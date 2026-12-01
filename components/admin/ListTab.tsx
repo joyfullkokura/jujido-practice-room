@@ -38,7 +38,7 @@ export default function ListTab({ rooms }: { rooms: RoomRow[] }) {
   const setRowStatus = async (r: ReservationRow, s: St) => {
     if (s === "cancelled" && !confirm(`${r.name} さんの予約をキャンセルしますか？`)) return;
     const { error } = await supabase.from("reservations").update({ status: s }).eq("id", r.id);
-    if (error) return alert(explain(error));
+    if (error) return setError(explain(error));   // alert は使わず、画面の中に出す（load() が成功すれば消える）
     load();
   };
 
