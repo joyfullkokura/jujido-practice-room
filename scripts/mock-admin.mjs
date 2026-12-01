@@ -115,6 +115,15 @@ export const SESSIONS = [
   ...["2026-11-04", "2026-11-11", "2026-11-18", "2026-11-25"].map((d) => S(3, 4, d, "17:00", "18:00", "鈴木 次郎", { status: "used" })),
   ...["2026-12-02", "2026-12-09", "2026-12-16", "2026-12-23", "2026-12-30"].map((d) => S(3, 4, d, "17:00", "18:00", "鈴木 次郎")),
 ];
+// 会場費の請求（migration 016）：2026年11月は3件（未収5,500円・入金済2,000円）、12月は山本 花だけ
+const B = (id, lesson, month, student, teacher, course, plan, fee, rate, venue, status, paid_on = null) => ({
+  id, lesson_id: lesson, month: `${month}-01`, student_name: student, teacher, course, plan_count: plan, monthly_fee: fee, venue_rate: rate, venue_fee: venue, status, paid_on, note: null });
+export const BILLS = [
+  B(1, 1, "2026-11", "山本 花", "高山", "ピアノ初級", 4, 12000, 25, 3000, "unpaid"),
+  B(2, 3, "2026-11", "鈴木 次郎", "三吉", "ギター", 2, 8000, 25, 2000, "paid", "2026-11-05"),
+  B(3, 4, "2026-11", "田中 美咲", "高山", "ピアノ中級", 3, 10000, 25, 2500, "unpaid"),
+  B(4, 1, "2026-12", "山本 花", "高山", "ピアノ初級", 4, 12000, 25, 3000, "unpaid"),
+];
 export const CLOSURES = [{ id: 1, room_id: null, start_at: t("20:00"), end_at: t("21:00"), reason: "店の都合" }];
 
 /** ログイン済みの管理者として /admin を開く */
@@ -128,6 +137,12 @@ export async function openAdmin(page, url, { rooms = ROOMS, reservations = RESER
     instruments: x.instruments, capacity: x.capacity, is_hall: x.is_hall, is_public: x.is_public, total: quote(rooms, { p_category: "rental", p_room_id: x.id,
       p_start_at: t("10:00"), p_end_at: t("11:00"), p_people: 1 })[0].total })) }));
   await page.route(/\/rest\/v1\/hall_extras/, (r) => r.fulfill({ json: EXTRAS }));
+  await page.route(/\/rest\/v1\/lesson_bills/, (r) => {
+    if (r.request().method() !== "GET") return r.fulfill({ status: 204, body: "" });
+    const m = /month=eq\.(\d{4}-\d{2}-\d{2})/.exec(r.request().url())?.[1];
+    return r.fulfill({ json: BILLS.filter((b) => b.month === m) });
+  });
+  await page.route(/\/rest\/v1\/rpc\/generate_lesson_bills/, (r) => r.fulfill({ json: [{ created: 0, existing: 3, skipped: 1 }] }));
   await page.route(/\/rest\/v1\/teachers/, (r) => r.request().method() === "GET" ? r.fulfill({ json: TEACHERS }) : r.fulfill({ status: 201, json: [] }));
   await page.route(/\/rest\/v1\/lessons/, (r) => r.fulfill({ json: LESSONS }));
   await page.route(/\/rest\/v1\/rpc\/create_lesson/, (r) => r.fulfill({ json: lessonPlan(r.request().postDataJSON()) }));

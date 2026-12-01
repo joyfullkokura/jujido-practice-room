@@ -49,11 +49,13 @@ async function cleanup() {
   else if (error) { ng++; console.log(`❌ テストデータの削除に失敗  (${error.code} ${error.message})`); }
   else {
     const d = data?.[0] ?? {};
-    console.log(`\n--- 後片付け：予約 ${d.n_reservations}件・予約不可 ${d.n_closures}件・部屋 ${d.n_rooms}件・楽器 ${d.n_hall_extras}件 を削除`);
+    console.log(`\n--- 後片付け：予約 ${d.n_reservations}件・予約不可 ${d.n_closures}件・部屋 ${d.n_rooms}件・楽器 ${d.n_hall_extras}件・会場費の請求 ${d.n_bills ?? 0}件 を削除`);
     const left = (await c.from("reservations").select("id").eq("name", "__TEST__").gte("start_at", "2099-01-01T00:00:00+09:00").limit(1)).data ?? [];
     check("テストで作った予約は残っていない", left.length === 0, `${left.length}件`);
     const leftC = (await c.from("closures").select("id").eq("reason", "__TEST__").limit(1)).data ?? [];
     check("テストで作った予約不可枠は残っていない", leftC.length === 0, `${leftC.length}件`);
+    const leftB = await c.from("lesson_bills").select("id").eq("student_name", "__TEST__").limit(1);
+    if (!leftB.error) check("テストで作った会場費の請求は残っていない", (leftB.data ?? []).length === 0, `${(leftB.data ?? []).length}件`);
   }
   await c.auth.signOut();
 }
@@ -1035,6 +1037,82 @@ if (!has004) {
         check("開放した日は、余白も駐車場が利用できない時間帯も出ない", !r.error && !(rel.data ?? []).some((x) => (x.kind === "buffer" && x.room_id === third15)
           || (x.kind === "parking_busy" && hmI(x.end_at) > winFrom && hmI(x.start_at) < winTo)), desc(rel));
       }
+
+      // ───────── 会場費の請求（migration 016）。テストデータは __TEST__・2099年だけ ─────────
+      const probe16 = await a.rpc("generate_lesson_bills", { p_month: "2098-01-01" });
+      if (probe16.error?.code === "PGRST202") {
+        console.log("\n⚠ migration 016 が未実行のため、会場費の請求のテストはスキップ");
+      } else {
+        console.log("--- 会場費の請求（migration 016）");
+        const mB = d1.slice(0, 7), monthB = `${mB}-01`;
+        const billsOf = async () => ((await a.from("lesson_bills").select("id, lesson_id, month, student_name, course, plan_count, monthly_fee, venue_rate, venue_fee, status, paid_on, note")
+          .eq("month", monthB)).data ?? []);
+
+        // 権限
+        r = await sb.from("lesson_bills").select("id");
+        check("一般の人は会場費の請求を読めない", denied(r), desc(r));
+        r = await sb.rpc("generate_lesson_bills", { p_month: monthB });
+        check("一般の人は請求を作れない", !!r.error, desc(r));
+        r = await sb.from("lesson_bills").update({ status: "paid" }).eq("id", 1).select();
+        check("一般の人は入金の状況を変えられない", denied(r), desc(r));
+        const { c: u9 } = await login(env.TEST_USER_EMAIL, env.TEST_USER_PASSWORD);
+        if ((await u9.rpc("is_admin")).data === false) {
+          r = await u9.from("lesson_bills").select("id");
+          check("管理者でないユーザーは会場費の請求を読めない", denied(r), desc(r));
+          r = await u9.rpc("generate_lesson_bills", { p_month: monthB });
+          check("管理者でないユーザーは請求を作れない（管理者だけが使えます）", !!r.error && /管理者だけ/.test(r.error.message), desc(r));
+          r = await u9.from("lesson_bills").update({ status: "paid", paid_on: "2099-01-01" }).eq("month", monthB).select();
+          check("管理者でないユーザーは入金の状況を変えられない", denied(r), desc(r));
+        }
+        await u9.auth.signOut();
+        r = await a.rpc("generate_lesson_bills", { p_month: `${mB}-15` });
+        check("月の1日以外を指定した請求の作成は拒否", r.error?.code === "P0001", desc(r));
+
+        // 請求の作成：対象の定期だけ・未設定は作らず件数を返す・二重に作らない
+        await mk({ course: "__T_N__", start_time: "21:00", end_time: "22:00", parking: 0, plan_count: null, monthly_fee: null, venue_rate: null }, false, 14);
+        r = await a.rpc("generate_lesson_bills", { p_month: monthB });
+        const g1 = r.data?.[0];
+        const billsB = await billsOf();
+        check("その月に回がある定期レッスンの請求ができる（3件以上）。プラン・会場費が未設定の定期は作らず、件数を返す", !r.error && g1?.created >= 3 && g1.created === billsB.length && g1.skipped >= 1, JSON.stringify(g1));
+        const billY = billsB.find((x) => x.course === "__T_Y__");
+        check("請求は作った時点の内容を写す（月謝12,000円・会場費3,000円（25%）・プラン月4回・未収・入金日なし）",
+          billY?.monthly_fee === 12000 && billY?.venue_fee === 3000 && Number(billY?.venue_rate) === 25 && billY?.plan_count === 4 && billY?.status === "unpaid" && billY?.paid_on === null, JSON.stringify(billY));
+        r = await a.rpc("generate_lesson_bills", { p_month: monthB });
+        check("もう一度作っても二重には作らない（作成0・既存はそのまま）", !r.error && r.data?.[0]?.created === 0 && r.data?.[0]?.existing === billsB.length && (await billsOf()).length === billsB.length, JSON.stringify(r.data?.[0]));
+        r = await a.rpc("generate_lesson_bills", { p_month: "2098-01-01" });
+        check("対象のない月は何も作らない", !r.error && r.data?.[0]?.created === 0 && r.data?.[0]?.existing === 0 && r.data?.[0]?.skipped === 0, JSON.stringify(r.data?.[0]));
+
+        // 定期レッスンのあとからの変更は、作った請求を変えない
+        await a.rpc("update_lesson", { p_id: lessonY, p_fields: lf({ course: "__T_Y__", plan_count: 3, monthly_fee: 20000, venue_rate: null, venue_fee: 5000, parking: 0 }) });
+        r = await a.rpc("generate_lesson_bills", { p_month: monthB });
+        const billY2 = (await billsOf()).find((x) => x.course === "__T_Y__");
+        check("定期レッスンの月謝・会場費を変えても、作った請求は変わらない（3,000円のまま）", billY2?.venue_fee === 3000 && billY2?.monthly_fee === 12000 && billY2?.plan_count === 4, JSON.stringify(billY2));
+
+        // 入金・金額・備考の更新と、検証
+        r = await a.from("lesson_bills").update({ status: "paid", paid_on: "2099-01-15" }).eq("id", billY.id).select("status, paid_on");
+        check("入金済にして入金日を付けられる", r.data?.[0]?.status === "paid" && r.data?.[0]?.paid_on === "2099-01-15", desc(r));
+        r = await a.from("lesson_bills").update({ status: "unpaid" }).eq("id", billY.id).select();
+        check("入金日を残したまま「未収」にはできない (23514)", r.error?.code === "23514", desc(r));
+        r = await a.from("lesson_bills").update({ status: "unpaid", paid_on: null }).eq("id", billY.id).select("status");
+        check("未収に戻せる（入金日は消える）", r.data?.[0]?.status === "unpaid", desc(r));
+        r = await a.from("lesson_bills").update({ status: "refunded" }).eq("id", billY.id).select();
+        check("決まった状況（未収・入金済）以外は拒否 (23514)", r.error?.code === "23514", desc(r));
+        r = await a.from("lesson_bills").update({ venue_fee: 13000 }).eq("id", billY.id).select();
+        check("会場費が月謝を超える金額は拒否 (23514)", r.error?.code === "23514", desc(r));
+        r = await a.from("lesson_bills").update({ venue_fee: -1 }).eq("id", billY.id).select();
+        check("マイナスの会場費は拒否 (23514)", r.error?.code === "23514", desc(r));
+        r = await a.from("lesson_bills").update({ venue_fee: 2500, venue_rate: 20.83, note: "__TEST__ 月の途中から" }).eq("id", billY.id).select("venue_fee, note");
+        check("金額と備考を直せる", r.data?.[0]?.venue_fee === 2500 && /途中/.test(r.data?.[0]?.note ?? ""), desc(r));
+        r = await a.from("lesson_bills").update({ student_name: "x" }).eq("id", billY.id).select();
+        check("生徒名・対象月・どの定期かは書き換えられない", !!r.error, desc(r));
+        r = await a.from("lesson_bills").insert({ lesson_id: lessonY, month: "2099-02-01", student_name: "__TEST__", venue_fee: 1 });
+        check("請求を直接追加することはできない（専用の関数だけ）", !!r.error, desc(r));
+        r = await a.from("lesson_bills").delete().eq("id", billY.id).select();
+        check("請求を削除することはできない", denied(r), desc(r));
+        const au3 = (await a.from("audit_log").select("action, after").eq("table_name", "lesson_bills").eq("row_id", String(billY.id))).data ?? [];
+        check("請求の作成と入金・金額の変更が変更履歴に残る", au3.some((x) => x.action === "insert") && au3.filter((x) => x.action === "update").length >= 3, `${au3.length}件`);
+      }
+
 
     }
     r = await a.from("admins").insert({ user_id: "00000000-0000-0000-0000-000000000000" });

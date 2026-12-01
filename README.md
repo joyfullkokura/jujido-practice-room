@@ -21,6 +21,7 @@ Next.js 16 (App Router) + Supabase + Tailwind CSS。本番: https://jujido-pract
 14. `supabase/migrations/013_lesson_months.sql` … 予約状況「開放」、月末の実施日の確定（confirm_lesson_months）、臨時変更（move_lesson_session / unmove_lesson_session）
 15. `supabase/migrations/014_lesson_warn_day.sql` … 「チェックの外し忘れ」の警告を出し始める日（毎月・既定20日）を設定で変える
 16. `supabase/migrations/015_lesson_buffer.sql` … 定期レッスンの前後の余白（一般の予約は拒否）、一般画面向けの余白・駐車場の案内（public_lesson_info）
+17. `supabase/migrations/016_lesson_bills.sql` … 会場費の請求・入金管理（lesson_bills・generate_lesson_bills）。金額は税込のまま、作った時点の内容を写す
 
 管理者の追加（SQL Editor）: `insert into admins (user_id) select id from auth.users where email = '…' on conflict do nothing;`
 

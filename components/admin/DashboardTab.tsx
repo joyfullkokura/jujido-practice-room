@@ -7,6 +7,7 @@ import { explain, fetchReservations, fetchWindow, yen, type ReservationRow, type
 import { monthDays, monthStats, pct, ratio, shiftMonth, type MonthStats } from "@/lib/stats";
 import type { ClosureRow, HoursRow } from "@/lib/useShopCalendar";
 import { Button, Notice, SectionTitle, inputCls } from "@/components/ui";
+import { fetchBills, summarize, type BillSummary } from "@/lib/bills";
 
 const PLAN = "#a9bdf0";   // 予定（アクセントの薄い段）
 const ACT = "#2f55c4";    // 実績（アクセント）
@@ -15,7 +16,7 @@ const fmtH = (min: number) => `${(min / 60).toFixed(min % 60 ? 1 : 0)}h`;
 /** ダッシュボード・稼働率分析（印刷・PDF 保存対応） */
 export default function DashboardTab({ rooms }: { rooms: RoomRow[] }) {
   const [month, setMonth] = useState(() => nowJST().date.slice(0, 7));
-  const [data, setData] = useState<{ win: { open: number; close: number }; cur: MonthStats; prev: MonthStats; year: MonthStats } | null>(null);
+  const [data, setData] = useState<{ win: { open: number; close: number }; cur: MonthStats; prev: MonthStats; year: MonthStats; bills: BillSummary; prevBills: BillSummary } | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -29,12 +30,15 @@ export default function DashboardTab({ rooms }: { rooms: RoomRow[] }) {
         supabase.from("closures").select("room_id, start_at, end_at").lt("start_at", toISO(addDays(last, 1), 0)).gt("end_at", toISO(first, 0)),
         ...months.map((m) => { const d = monthDays(m); return fetchReservations(d[0], d[d.length - 1]); }),
       ]);
+      // 会場費の請求（migration 016 の前などで読めなくても、ほかの集計は出す）
+      const [bc, bp] = await Promise.all([fetchBills(months[0]), fetchBills(months[1])]);
       if (!live) return;
       const err = h.error ?? c.error ?? rs.find((x) => x.error)?.error ?? null;
       setError(err ? explain(err) : "");
       const calc = (m: string, rows: ReservationRow[] | null) => monthStats({ month: m, rows: rows ?? [], roomIds: rooms.map((r) => r.id),
         hours: (h.data as HoursRow[] | null) ?? null, closures: (c.data as ClosureRow[] | null) ?? [], window: win });
-      setData({ win, cur: calc(months[0], rs[0].data), prev: calc(months[1], rs[1].data), year: calc(months[2], rs[2].data) });
+      setData({ win, cur: calc(months[0], rs[0].data), prev: calc(months[1], rs[1].data), year: calc(months[2], rs[2].data),
+        bills: summarize(bc.data ?? []), prevBills: summarize(bp.data ?? []) });
     })();
     return () => { live = false; };
   }, [month, rooms]);
@@ -56,7 +60,7 @@ export default function DashboardTab({ rooms }: { rooms: RoomRow[] }) {
   );
 }
 
-function Body({ d, rooms }: { d: { win: { open: number; close: number }; cur: MonthStats; prev: MonthStats; year: MonthStats }; rooms: RoomRow[] }) {
+function Body({ d, rooms }: { d: { win: { open: number; close: number }; cur: MonthStats; prev: MonthStats; year: MonthStats; bills: BillSummary; prevBills: BillSummary }; rooms: RoomRow[] }) {
   const WINDOW = d.win;
   const HEAT_HOURS = d.cur.heatHours;
   const { cur } = d;
@@ -84,6 +88,28 @@ function Body({ d, rooms }: { d: { win: { open: number; close: number }; cur: Mo
       <p className="text-sm tabular-nums">前月 {cmp(d.prev)}　／　前年同月 {cmp(d.year)}
         <span className="ml-2 text-xs text-neutral-500">稼働率（予定）の比較。分母は営業日の {WINDOW.open / 60}:00〜{WINDOW.close / 60}:00 × 部屋数（「設定」で変更可）（予約不可・メンテナンスを除く）</span>
       </p>
+
+      {/* 会場費（定期レッスン・店の利益） */}
+      <section data-testid="venue-section" className="break-inside-avoid">
+        <SectionTitle>会場費（定期レッスン・店の利益）</SectionTitle>
+        <dl className="mt-2 grid grid-cols-2 border-t border-l border-neutral-200 md:grid-cols-3">
+          <Tile label={`会場費・${d.bills.count}件`} value={yen(d.bills.total)}
+            sub={`前月 ${yen(d.prevBills.total)}（差 ${d.bills.total - d.prevBills.total >= 0 ? "+" : "−"}${yen(Math.abs(d.bills.total - d.prevBills.total))}）`} />
+          <Tile label="入金済 ／ 未収" value={yen(d.bills.paid)} sub={<span className="text-red-700">未収 {yen(d.bills.unpaid)}</span>} />
+          <Tile label="売上合計（貸出＋会場費）" value={yen(cur.revenue.total + d.bills.total)} sub={`貸出 ${yen(cur.revenue.total)} ＋ 会場費 ${yen(d.bills.total)}`} />
+        </dl>
+        <ul className="mt-2 divide-y divide-neutral-200 text-sm tabular-nums" aria-label="講師別の会場費">
+          {d.bills.byTeacher.map((t) => (
+            <li key={t.teacher} className="grid grid-cols-[8rem_1fr_6rem_7rem] items-center gap-3 py-1.5">
+              <span className="truncate font-semibold">{t.teacher}</span>
+              <Bar v={d.bills.total ? t.total / d.bills.total : 0} color={ACT} />
+              <span className="text-right">{yen(t.total)}</span>
+              <span className={`text-right text-xs ${t.unpaid > 0 ? "font-semibold text-red-700" : "text-neutral-500"}`}>{t.unpaid > 0 ? `未収 ${yen(t.unpaid)}` : "入金済"}</span>
+            </li>
+          ))}
+          {!d.bills.byTeacher.length && <li className="py-3 text-center text-neutral-500">この月の会場費の請求はありません</li>}
+        </ul>
+      </section>
 
       {/* 部屋別 */}
       <section>

@@ -53,6 +53,10 @@ for (const [name, opts] of [["pc", { viewport: { width: 1366, height: 900 } }], 
     await page.waitForTimeout(800);
     await page.screenshot({ path: `${out}/${name}-${file}.png`, fullPage: true });
   }
+  await page.getByRole("button", { name: "売上", exact: true }).click();
+  await page.getByRole("button", { name: "会場費（定期レッスン）", exact: true }).click();
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: `${out}/${name}-20-venue.png`, fullPage: true });
   await page.emulateMedia({ media: "print" });
   await page.screenshot({ path: `${out}/${name}-12-report-print.png`, fullPage: true });
   await page.emulateMedia({ media: "screen" });

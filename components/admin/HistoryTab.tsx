@@ -16,7 +16,7 @@ type Entry = {
 const TABLES: Record<string, string> = {
   reservations: "予約", rooms: "部屋", closures: "予約不可", business_hours: "営業時間",
   price_settings: "料金設定", hall_extras: "ホールの楽器", shop_settings: "集計の時間帯",
-  lessons: "定期レッスン", teachers: "講師",
+  lessons: "定期レッスン", teachers: "講師", lesson_bills: "会場費の請求",
 };
 const ACTIONS = { insert: "追加", update: "変更", delete: "削除" } as const;
 /** 表示する項目と名前（ここにない列は履歴の画面には出さない。DB には残っている） */
@@ -33,6 +33,7 @@ const FIELDS: Record<string, string> = {
   student_name: "生徒", weekday: "曜日", start_time: "開始時刻", end_time: "終了時刻", plan_count: "プラン", monthly_fee: "月謝",
   venue_rate: "会場費(%)", venue_fee: "会場費", parking: "駐車場", starts_on: "開始日", ends_on: "終了日", auto_extend: "仮押さえを自動で延長",
   lesson_id: "定期レッスン", moved_from: "元の日時", moved_from_room: "元の部屋",
+  month: "対象月", paid_on: "入金日",
 };
 const MONEY = new Set(["discount", "price_override", "price_total", "sales_target", "base_per_hour", "add_per_person", "hall_per_hour", "price", "monthly_fee", "venue_fee"]);
 // 同じ操作で記録された履歴は1行にまとめるので、1回に多めに読む
@@ -63,7 +64,7 @@ export default function HistoryTab({ rooms }: { rooms: RoomRow[] }) {
     if (v == null || v === "") return "—";
     if (k === "room_id" || k === "moved_from_room") return rooms.find((r) => r.id === v)?.name ?? `#${v}`;
     if (k === "category") return CATEGORIES[v as keyof typeof CATEGORIES]?.label ?? String(v);
-    if (k === "status") return STATUSES[v as keyof typeof STATUSES] ?? String(v);
+    if (k === "status") return v === "paid" ? "入金済" : v === "unpaid" ? "未収" : STATUSES[v as keyof typeof STATUSES] ?? String(v);
     if (k === "payment") return PAYMENTS[v as keyof typeof PAYMENTS] ?? String(v);
     if (k === "source") return sourceLabel(String(v));
     if (k === "unit") return v === "hour" ? "1時間あたり" : "1回あたり";
@@ -87,6 +88,7 @@ export default function HistoryTab({ rooms }: { rooms: RoomRow[] }) {
     if (e.table_name === "reservations") return `#${e.row_id}${r.name ? ` ${r.name}` : ""}`;
     if (e.table_name === "rooms" || e.table_name === "hall_extras" || e.table_name === "teachers") return String(r.name ?? `#${e.row_id}`);
     if (e.table_name === "lessons") return String(r.student_name ?? `#${e.row_id}`);
+    if (e.table_name === "lesson_bills") return `${String(r.student_name ?? `#${e.row_id}`)} ${typeof r.month === "string" ? r.month.slice(0, 7) : ""}`.trim();
     return e.row_id && e.row_id !== "1" ? `#${e.row_id}` : "";
   };
 

@@ -862,6 +862,31 @@ async function trackPoint(page, room, time) {
   await ctx.close();
 }
 {
+  // スマホ：会場費の請求はカード表示で、入金の選択が横スクロールなしで押せる
+  const ctx = await browser.newContext({ ...devices["iPhone 13"], defaultBrowserType: undefined, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  console.log("--- 管理画面（スマホ）：会場費の請求");
+  await page.getByRole("button", { name: "売上", exact: true }).click();
+  await page.getByRole("button", { name: "会場費（定期レッスン）", exact: true }).click();
+  await page.waitForTimeout(600);
+  const cards = page.getByRole("list", { name: "会場費の請求（カード）" }).locator("li");
+  check("請求がカードで3件並ぶ（表は出ない）", await cards.count() === 3 && !(await page.getByRole("table", { name: "会場費の請求" }).isVisible()));
+  const sel = page.getByLabel("山本 花 の入金状況", { exact: true });
+  await sel.scrollIntoViewIfNeeded();
+  const sb = await sel.boundingBox();
+  check("入金の選択が画面の幅の中にあり、高さ40px以上で押しやすい", !!sb && sb.x >= 0 && sb.x + sb.width <= 390 && sb.height >= 40, sb ? `x=${Math.round(sb.x)} w=${Math.round(sb.width)} h=${Math.round(sb.height)}` : "なし");
+  const req = page.waitForRequest((r) => /lesson_bills/.test(r.url()) && r.method() === "PATCH");
+  await sel.selectOption("paid");
+  check("カードからも入金済にできる", (await req).postDataJSON().status === "paid");
+  const tl = page.getByRole("list", { name: "講師別の請求" });
+  const tb = await tl.boundingBox();
+  check("講師別の請求が右にはみ出さない", !!tb && tb.x + tb.width <= 391, tb ? `右端 ${Math.round(tb.x + tb.width)}px` : "なし");
+  check("画面全体が横にはみ出さない", !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)));
+  await ctx.close();
+}
+{
   // 警告を出し始める日が設定で変わる：今日は 11/27。毎月28日からにすると、来月（12月）分の警告はまだ出ない
   const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
   const page = await ctx.newPage();
@@ -895,6 +920,79 @@ async function trackPoint(page, room, time) {
   check("タップで✓が外れる（✓4／月2回）", ((await page.locator('li[data-lesson="3"]').getByTestId("count").textContent()) ?? "").includes("✓ 4／月2回"));
   const over = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
   check("横にはみ出さない", !over);
+  await ctx.close();
+}
+
+// ───────── 管理画面：会場費の請求・入金（フェーズ④） ─────────
+// 2026年11月の請求：山本 花 3,000円（未収）・鈴木 次郎 2,000円（入金済）・田中 美咲 2,500円（未収）＝ 7,500円（入金済 2,000・未収 5,500）
+{
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  console.log("--- 管理画面：会場費の請求・入金");
+  await page.getByRole("button", { name: "売上", exact: true }).click();
+  await page.getByRole("button", { name: "会場費（定期レッスン）", exact: true }).click();
+  await page.waitForTimeout(600);
+  const sumText = async () => (await page.getByTestId("venue-summary").textContent()) ?? "";
+  let t = await sumText();
+  check("会場費の合計 ¥7,500（3件）・入金済 ¥2,000・未収 ¥5,500", t.includes("3件¥7,500") && t.includes("入金済¥2,000") && t.includes("未収¥5,500"), t);
+  const rows = page.getByRole("table", { name: "会場費の請求" }).locator("tbody tr");
+  check("請求が3件並び、未収の2件は強調される", await rows.count() === 3 && await page.locator("tr[data-unpaid]").count() === 2);
+  check("定期レッスンの内容（プラン・月謝・会場費と%）が出る", ((await rows.first().textContent()) ?? "").includes("月4回") && ((await rows.first().textContent()) ?? "").includes("¥12,000") && ((await rows.first().textContent()) ?? "").includes("¥3,000"));
+  check("未設定の定期レッスンがあれば知らせる（請求を作っていない）", await page.getByText(/未設定の定期レッスンが 1件/).count() === 1);
+  const teachers = (await page.getByRole("list", { name: "講師別の請求" }).textContent()) ?? "";
+  check("講師別：高山 2件 ¥5,500 未収 ¥5,500／三吉 1件 ¥2,000 入金済", teachers.includes("高山2件¥5,500未収 ¥5,500") && teachers.includes("三吉1件¥2,000入金済"), teachers);
+
+  let req = page.waitForRequest((r) => /lesson_bills/.test(r.url()) && r.method() === "PATCH");
+  await page.getByLabel("山本 花 の入金", { exact: true }).selectOption("paid");
+  let body = (await req).postDataJSON();
+  check("入金済にすると、状況と入金日（今日）が保存される", body.status === "paid" && body.paid_on === DAY, JSON.stringify(body));
+  await page.waitForTimeout(300);
+  t = await sumText();
+  check("入金済にすると、集計が変わる（入金済 ¥5,000・未収 ¥2,500）", t.includes("入金済¥5,000") && t.includes("未収¥2,500"), t);
+  req = page.waitForRequest((r) => /lesson_bills/.test(r.url()) && r.method() === "PATCH");
+  await page.getByLabel("山本 花 の入金", { exact: true }).selectOption("unpaid");
+  body = (await req).postDataJSON();
+  check("未収に戻すと入金日は消える", body.status === "unpaid" && body.paid_on === null, JSON.stringify(body));
+
+  page.once("dialog", (d) => d.accept());
+  req = page.waitForRequest((r) => /lesson_bills/.test(r.url()) && r.method() === "PATCH");
+  await page.getByRole("button", { name: "この月の未収をすべて入金済みにする" }).click();
+  const pr = await req;
+  check("「未収をすべて入金済みにする」で、未収の請求だけがまとめて入金済みになる", pr.postDataJSON().status === "paid" && /id=in\./.test(decodeURIComponent(pr.url())), decodeURIComponent(pr.url()).slice(-40));
+
+  await rows.first().getByRole("button", { name: "金額・備考" }).click();
+  await page.waitForTimeout(300);
+  const dlg = page.getByRole("dialog");
+  await dlg.getByLabel("請求の会場費").fill("13000");
+  await dlg.getByRole("button", { name: "保存", exact: true }).click();
+  check("会場費が月謝を超える金額は保存できない", await dlg.getByText("会場費が月謝を超えています。").count() === 1);
+  await dlg.getByLabel("請求の会場費").fill("4000");
+  await dlg.getByLabel("請求の備考").fill("月の途中から開始");
+  req = page.waitForRequest((r) => /lesson_bills/.test(r.url()) && r.method() === "PATCH");
+  await dlg.getByRole("button", { name: "保存", exact: true }).click();
+  body = (await req).postDataJSON();
+  check("金額と備考を直せる（4,000円・月謝の33.33%・備考つき）", body.venue_fee === 4000 && body.venue_rate === 33.33 && body.note === "月の途中から開始", JSON.stringify(body));
+
+  const dl = page.waitForEvent("download");
+  await page.getByRole("button", { name: "CSV（この月の会場費）" }).click();
+  const file = await (await dl).path();
+  const csv = (await import("node:fs")).readFileSync(file, "utf8");
+  check("CSV：文字化けしない（BOM つき）・見出しと3件・入金状況が入る",
+    csv.startsWith("\ufeff対象月,生徒,講師,コース,プラン,月謝,会場費（%）,会場費（円）,入金状況,入金日,備考") && csv.split("\r\n").length === 4 && csv.includes("山本 花") && csv.includes("鈴木 次郎,三吉,ギター,月2回,8000,25,2000,入金済,2026-11-05"), csv.slice(0, 120));
+
+  await page.getByRole("button", { name: "次の月" }).click();
+  await page.waitForTimeout(500);
+  check("次の月（12月）に移ると、その月の請求（山本 花 ¥3,000）だけが出る", await rows.count() === 1 && (await sumText()).includes("1件¥3,000"));
+
+  console.log("--- 管理画面：ダッシュボードの会場費");
+  await page.getByRole("button", { name: "ダッシュボード", exact: true }).click();
+  await page.waitForTimeout(800);
+  const v = (await page.getByTestId("venue-section").textContent()) ?? "";
+  check("会場費 ¥7,500（3件）・前月との差・未収 ¥5,500", v.includes("会場費・3件¥7,500") && v.includes("前月 ¥0（差 +¥7,500）") && v.includes("未収 ¥5,500"), v.slice(0, 120));
+  check("売上合計（貸出＋会場費）= ¥3,300 ＋ ¥7,500 = ¥10,800", v.includes("¥10,800") && v.includes("貸出 ¥3,300 ＋ 会場費 ¥7,500"));
+  check("講師別の会場費が出る（高山 ¥5,500・三吉 ¥2,000）", ((await page.getByRole("list", { name: "講師別の会場費" }).textContent()) ?? "").includes("高山") && ((await page.getByRole("list", { name: "講師別の会場費" }).textContent()) ?? "").includes("¥5,500"));
   await ctx.close();
 }
 

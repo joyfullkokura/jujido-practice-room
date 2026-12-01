@@ -6,6 +6,7 @@ import { PAYMENTS, PAYMENT_KEYS, type Payment } from "@/lib/booking";
 import { describe, download, explain, fetchReservations, toCSV, yen, type ReservationRow, type RoomRow } from "@/lib/admin";
 import { monthDays, shiftMonth } from "@/lib/stats";
 import { Button, Notice, inputCls } from "@/components/ui";
+import VenueFeesView from "@/components/admin/VenueFeesView";
 
 /** 売上管理：月ごとの一般貸出の売上一覧。支払状況の変更、未払いは赤 */
 export default function SalesTab({ rooms }: { rooms: RoomRow[] }) {
@@ -13,6 +14,7 @@ export default function SalesTab({ rooms }: { rooms: RoomRow[] }) {
   const [rows, setRows] = useState<ReservationRow[]>([]);
   const [error, setError] = useState("");
   const [onlyUnpaid, setOnlyUnpaid] = useState(false);
+  const [view, setView] = useState<"rental" | "venue">("rental");
 
   const load = useCallback(async () => {
     const days = monthDays(month);
@@ -35,6 +37,15 @@ export default function SalesTab({ rooms }: { rooms: RoomRow[] }) {
 
   return (
     <div className="space-y-4 px-4 py-4 md:px-0">
+      <div className="flex" role="group" aria-label="売上の種類">
+        {([["rental", "貸出売上"], ["venue", "会場費（定期レッスン）"]] as const).map(([k, label], i) => (
+          <button key={k} type="button" aria-pressed={view === k} onClick={() => setView(k)}
+            className={`h-11 border border-neutral-300 px-5 text-sm ${i === 0 ? "rounded-l-sm" : "-ml-px rounded-r-sm"} ${view === k ? "relative z-10 border-accent bg-accent-soft font-semibold text-accent" : "text-neutral-700"}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {view === "venue" ? <VenueFeesView /> : <>
       <div className="flex flex-wrap items-center gap-2">
         <input type="month" aria-label="月" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} className={`${inputCls} max-w-44 tabular-nums`} />
         <div className="flex">
@@ -97,6 +108,7 @@ export default function SalesTab({ rooms }: { rooms: RoomRow[] }) {
         </table>
       </div>
       {!shown.length && !error && <p className="py-8 text-center text-sm text-neutral-500">この月の貸出売上はありません</p>}
+      </>}
     </div>
   );
 }
