@@ -57,12 +57,23 @@ export function ShopRowContent({ date, open, px, runs, limit, absences, groups, 
   );
 }
 
+/** 新規のとき、フォームの上に置く「来店予定／不在」の切り替え（押すと、もう一方のフォームに替わる） */
+function KindSwitch({ now, onSwitch }: { now: "visit" | "absence"; onSwitch: () => void }) {
+  const cls = (on: boolean) => `h-10 flex-1 border px-3 text-sm font-semibold ${on ? "border-accent bg-accent text-white" : "border-neutral-300 bg-white text-neutral-700"}`;
+  return (
+    <div role="group" aria-label="登録する内容" className="flex">
+      <button type="button" aria-pressed={now === "visit"} className={`${cls(now === "visit")} rounded-l-xs`} onClick={() => now !== "visit" && onSwitch()}>来店予定</button>
+      <button type="button" aria-pressed={now === "absence"} className={`${cls(now === "absence")} -ml-px rounded-r-xs`} onClick={() => now !== "absence" && onSwitch()}>不在</button>
+    </div>
+  );
+}
+
 /* ───────────── 来店予定（一覧・追加・編集・削除） ───────────── */
 const STAYS = Array.from({ length: 24 }, (_, i) => (i + 1) * 15);
 const stayLabel = (m: number) => (m < 60 ? `${m}分` : m % 60 === 0 ? `${m / 60}時間` : `${Math.floor(m / 60)}時間${m % 60}分`);
 
-export function VisitSheet({ date, minute, items, staff, onClose, onSaved }: {
-  date: string; minute: number; items: VisitRow[]; staff: string; onClose: () => void; onSaved: () => void;
+export function VisitSheet({ date, minute, items, staff, stay, onSwitch, onClose, onSaved }: {
+  date: string; minute: number; items: VisitRow[]; staff: string; stay?: number | null; onSwitch?: () => void; onClose: () => void; onSaved: () => void;
 }) {
   // 同じ時刻に来店予定があれば一覧から、なければ最初から入力画面
   const [mode, setMode] = useState<"list" | { edit: VisitRow | null }>(items.length ? "list" : { edit: null });
@@ -93,11 +104,11 @@ export function VisitSheet({ date, minute, items, staff, onClose, onSaved }: {
       </BottomSheet>
     );
   }
-  return <VisitForm date={date} minute={minute} visit={mode.edit} staff={staff} onClose={items.length ? () => setMode("list") : onClose} onSaved={onSaved} />;
+  return <VisitForm date={date} minute={minute} visit={mode.edit} staff={staff} stay={stay} onSwitch={onSwitch} onClose={items.length ? () => setMode("list") : onClose} onSaved={onSaved} />;
 }
 
-function VisitForm({ date, minute, visit, staff, onClose, onSaved }: {
-  date: string; minute: number; visit: VisitRow | null; staff: string; onClose: () => void; onSaved: () => void;
+function VisitForm({ date, minute, visit, staff, stay: initStay, onSwitch, onClose, onSaved }: {
+  date: string; minute: number; visit: VisitRow | null; staff: string; stay?: number | null; onSwitch?: () => void; onClose: () => void; onSaved: () => void;
 }) {
   const at = visit ? fromISO(visit.visit_at) : null;
   const [d, setD] = useState(at?.date ?? date);
@@ -106,7 +117,7 @@ function VisitForm({ date, minute, visit, staff, onClose, onSaved }: {
   const [contact, setContact] = useState(visit?.contact ?? "");
   const [purpose, setPurpose] = useState<Purpose>(visit?.purpose ?? "other");
   const [cars, setCars] = useState(visit?.cars ?? 0);
-  const [stay, setStay] = useState<number | null>(visit?.stay_minutes ?? null);
+  const [stay, setStay] = useState<number | null>(visit ? visit.stay_minutes : (initStay ?? null));
   const [note, setNote] = useState(visit?.note ?? "");
   const [who, setWho] = useState(visit?.staff ?? staff);
   const [error, setError] = useState("");
@@ -133,6 +144,7 @@ function VisitForm({ date, minute, visit, staff, onClose, onSaved }: {
   return (
     <BottomSheet onClose={onClose} label={visit ? "来店予定の編集" : "来店予定の追加"}>
       <form onSubmit={save} className="space-y-4 pt-1">
+        {!visit && onSwitch && <KindSwitch now="visit" onSwitch={onSwitch} />}
         <div>
           <p className="text-sm font-semibold text-accent">来店予定（お客さんには表示されません）</p>
           <h2 className="text-xl font-bold">{visit ? "来店予定の編集" : "来店予定の追加"}</h2>
@@ -178,13 +190,13 @@ function VisitForm({ date, minute, visit, staff, onClose, onSaved }: {
 }
 
 /* ───────────── 不在（追加・編集・削除） ───────────── */
-export function AbsenceSheet({ date, absence, teachers, onClose, onSaved }: {
-  date: string; absence: AbsenceRow | null; teachers: string[]; onClose: () => void; onSaved: () => void;
+export function AbsenceSheet({ date, absence, teachers, from, onSwitch, onClose, onSaved }: {
+  date: string; absence: AbsenceRow | null; teachers: string[]; from?: { start: number; end: number }; onSwitch?: () => void; onClose: () => void; onSaved: () => void;
 }) {
   const s = absence ? fromISO(absence.start_at) : null, e = absence ? fromISO(absence.end_at) : null;
   const [d, setD] = useState(s?.date ?? date);
-  const [start, setStart] = useState(s?.min ?? 13 * 60);
-  const [end, setEnd] = useState(e ? (e.date > (s?.date ?? d) ? 24 * 60 : e.min) : 15 * 60);
+  const [start, setStart] = useState(s?.min ?? from?.start ?? 13 * 60);
+  const [end, setEnd] = useState(e ? (e.date > (s?.date ?? d) ? 24 * 60 : e.min) : (from?.end ?? 15 * 60));
   const [staff, setStaff] = useState(absence?.staff_name ?? "");
   const [reason, setReason] = useState(absence?.reason ?? "");
   const [error, setError] = useState("");
@@ -212,6 +224,7 @@ export function AbsenceSheet({ date, absence, teachers, onClose, onSaved }: {
   return (
     <BottomSheet onClose={onClose} label={absence ? "不在の編集" : "不在の追加"}>
       <form onSubmit={save} className="space-y-4 pt-1">
+        {!absence && onSwitch && <KindSwitch now="absence" onSwitch={onSwitch} />}
         <div>
           <p className="text-sm font-semibold text-accent">不在（お客さんには表示されません）</p>
           <h2 className="text-xl font-bold">{absence ? "不在の編集" : "不在の追加"}</h2>

@@ -31,8 +31,8 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
   const [shop, setShop] = useState<{ visits: VisitRow[]; absences: AbsenceRow[] } | null>(null);
   const [cfg, setCfg] = useState<LessonSettings>(DEFAULT_LESSON_SETTINGS);
   const [teachers, setTeachers] = useState<string[]>([]);
-  const [visitUi, setVisitUi] = useState<{ min: number; items: VisitRow[] } | null>(null);
-  const [absenceUi, setAbsenceUi] = useState<AbsenceRow | "new" | null>(null);
+  const [visitUi, setVisitUi] = useState<{ min: number; items: VisitRow[]; stay?: number | null } | null>(null);
+  const [absenceUi, setAbsenceUi] = useState<AbsenceRow | { start: number; end: number } | null>(null);
   const { hoursOf, closedOf, range: shopRange } = useShopCalendar(date, date, reloadKey);
   // 予約表の時間帯：設定（既定 9:00〜21:00）を基本に、営業時間がそれより広ければ広げる
   const [base, setBase] = useState({ open: 9 * 60, close: 21 * 60 });
@@ -107,7 +107,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
         {shop && (
           <>
             <Button disabled={failed} onClick={() => setVisitUi({ min: now.date === date ? Math.ceil(now.min / 15) * 15 : 15 * 60, items: [] })}>来店予定を追加</Button>
-            <Button disabled={failed} onClick={() => setAbsenceUi("new")}>不在を追加</Button>
+            <Button disabled={failed} onClick={() => setAbsenceUi({ start: 13 * 60, end: 15 * 60 })}>不在を追加</Button>
           </>
         )}
         <span className="ml-auto text-sm font-semibold tabular-nums">
@@ -139,6 +139,8 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
         onItem={(id) => { const r = rows.find((x) => x.id === id); if (r) setEditing(draftOf(r)); }}
         topRow={shop ? {
           label: "一般来店", note: "管理者だけに表示", height: ROW_H,
+          // 空いているところ：タップ＝その時刻（15分単位）の来店予定。ドラッグした範囲は「おおよその在店時間」に入る
+          onPick: (sp) => setVisitUi({ min: sp.start, items: [], stay: sp.end - sp.start > 15 ? sp.end - sp.start : null }),
           render: ({ open: o, px }) => (
             <ShopRowContent date={date} open={o} px={px} runs={runs} limit={cfg.parking_limit} absences={shop.absences}
               groups={visitGroups(shop.visits)} onAbsence={(a) => setAbsenceUi(a)} onGroup={(g) => setVisitUi(g)} />
@@ -175,11 +177,13 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
           onSaved={(d) => { setEditing(null); setDate(d); setReloadKey((k) => k + 1); }} />
       )}
       {visitUi && (
-        <VisitSheet date={date} minute={visitUi.min} items={visitUi.items} staff={staff} onClose={() => setVisitUi(null)}
+        <VisitSheet date={date} minute={visitUi.min} items={visitUi.items} staff={staff} stay={visitUi.stay}
+          onSwitch={() => { const u = visitUi; setVisitUi(null); setAbsenceUi({ start: u.min, end: Math.min(24 * 60, u.min + Math.max(60, u.stay ?? 0)) }); }} onClose={() => setVisitUi(null)}
           onSaved={() => { setVisitUi(null); setReloadKey((k) => k + 1); }} />
       )}
       {absenceUi && (
-        <AbsenceSheet date={date} absence={absenceUi === "new" ? null : absenceUi} teachers={teachers} onClose={() => setAbsenceUi(null)}
+        <AbsenceSheet date={date} absence={"id" in absenceUi ? absenceUi : null} from={"id" in absenceUi ? undefined : absenceUi} teachers={teachers}
+          onSwitch={() => { const u = absenceUi; setAbsenceUi(null); if (!("id" in u)) setVisitUi({ min: u.start, items: [], stay: null }); }} onClose={() => setAbsenceUi(null)}
           onSaved={() => { setAbsenceUi(null); setReloadKey((k) => k + 1); }} />
       )}
       {moving && <MoveSessionSheet target={moving} rooms={rooms} onClose={() => setMoving(null)} onDone={() => { setMoving(null); setReloadKey((k) => k + 1); }} />}

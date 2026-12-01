@@ -46,7 +46,9 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
   /** key が変わったとき（日付を変えたときなど）、minute の少し手前まで横スクロールする */
   scrollTo?: { key: string; minute: number };
   /** 部屋の行の上に置く特別な行（管理画面の「一般来店」）。選択はできない。render は分→x座標の変換（px/分・開始の分）を受け取る */
-  topRow?: { label: string; note?: string; height: number; render: (g: { open: number; px: number }) => React.ReactNode };
+  topRow?: { label: string; note?: string; height: number; render: (g: { open: number; px: number }) => React.ReactNode;
+    /** 指定すると、行の空いているところをタップ（15分単位）・ドラッグ（範囲）で呼ばれる。既存の印・帯を押したときは呼ばれない */
+    onPick?: (span: Span) => void };
 }) {
   const { open, close } = range;
   const width = (close - open) * PX;
@@ -60,7 +62,7 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
   const minuteAt = (el: HTMLElement, clientX: number) =>
     Math.min(close - 15, Math.max(open, snap(open + (clientX - el.getBoundingClientRect().left) / PX)));
   const blocksOf = (row: TLRow): Span[] => [...row.items, ...row.closed, ...(row.unavailable ?? [])];
-  const R: PickRules = rules ?? {
+  const rulesOf: PickRules = rules ?? {
     drag: (row, a, c) => pickRange(blocksOf(row), a, c, open, close),
     tap: (row, at) => tapPick(blocksOf(row), at, open, close),
   };
@@ -75,7 +77,14 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scrollKey, open]);
 
-  const down = (row: TLRow) => (e: React.PointerEvent<HTMLDivElement>) => {
+  // 一番上の特別な行：部屋とは別の id。タップは15分1コマ、ドラッグはその範囲（ほかの予約との重なりは見ない）
+  const TOP = -1;
+  const topRowObj: TLRow = { id: TOP, name: "", items: [], closed: [] };
+  const TR: PickRules = {
+    drag: (_r, a, c) => ({ start: Math.min(a, c), end: Math.min(close, Math.max(a, c) + 15) }),
+    tap: (_r, at) => ({ start: at, end: Math.min(close, at + 15) }),
+  };
+  const down = (row: TLRow, R: PickRules = rulesOf) => (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.target !== e.currentTarget || e.button !== 0) return;
     const anchor = minuteAt(e.currentTarget, e.clientX);
     g.current = { roomId: row.id, anchor, x: e.clientX, y: e.clientY, type: e.pointerType, moved: false };
@@ -86,7 +95,7 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
       setDrag({ roomId: row.id, span });
     }
   };
-  const move = (row: TLRow) => (e: React.PointerEvent<HTMLDivElement>) => {
+  const move = (row: TLRow, R: PickRules = rulesOf) => (e: React.PointerEvent<HTMLDivElement>) => {
     const s = g.current;
     if (!s || s.roomId !== row.id) return;
     if (Math.abs(e.clientX - s.x) > 6 || Math.abs(e.clientY - s.y) > 6) s.moved = true;
@@ -94,7 +103,7 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
     const span = R.drag(row, s.anchor, minuteAt(e.currentTarget, e.clientX));
     if (span) setDrag({ roomId: row.id, span });
   };
-  const up = (row: TLRow) => () => {
+  const up = (row: TLRow, R: PickRules = rulesOf, pick: (span: Span) => void = (sp) => onPick(row.id, sp)) => () => {
     const s = g.current;
     g.current = null;
     setDrag(null);
@@ -102,13 +111,13 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
     // タッチ・ペンは click で開く（指を離した瞬間に開くと、続く click が開いたシートの背景に当たって閉じてしまう）
     if (s.type !== "mouse") { tapOk.current = !s.moved; return; }
     const span = s.moved && drag ? (R.settle ? R.settle(row, drag.span) : drag.span) : R.tap(row, s.anchor);
-    if (span) onPick(row.id, span);
+    if (span) pick(span);
   };
-  const click = (row: TLRow) => (e: React.MouseEvent<HTMLDivElement>) => {
+  const click = (row: TLRow, R: PickRules = rulesOf, pick: (span: Span) => void = (sp) => onPick(row.id, sp)) => (e: React.MouseEvent<HTMLDivElement>) => {
     if (!tapOk.current || e.target !== e.currentTarget) return;
     tapOk.current = false;
     const span = R.tap(row, minuteAt(e.currentTarget, e.clientX));
-    if (span) onPick(row.id, span);
+    if (span) pick(span);
   };
   const cancel = () => { g.current = null; tapOk.current = false; setDrag(null); };
 
@@ -136,8 +145,19 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
               <p className="truncate text-sm font-semibold">{topRow.label}</p>
               {topRow.note && <p className="text-[10px] leading-tight text-neutral-500">{topRow.note}</p>}
             </div>
-            <div className="relative select-none" style={{ width, backgroundImage: "linear-gradient(to right, #d4d4d4 1px, transparent 1px), linear-gradient(to right, #f0f0f0 1px, transparent 1px)", backgroundSize: `${QW * 4}px 100%, ${QW}px 100%` }}>
+            <div className={`relative select-none ${topRow.onPick ? "cursor-pointer" : ""}`} data-top-track
+              {...(topRow.onPick ? {
+                onPointerDown: down(topRowObj, TR), onPointerMove: move(topRowObj, TR), onPointerUp: up(topRowObj, TR, topRow.onPick),
+                onPointerCancel: cancel, onClick: click(topRowObj, TR, topRow.onPick),
+              } : {})}
+              style={{ width, backgroundImage: "linear-gradient(to right, #d4d4d4 1px, transparent 1px), linear-gradient(to right, #f0f0f0 1px, transparent 1px)", backgroundSize: `${QW * 4}px 100%, ${QW}px 100%` }}>
               {topRow.render({ open, px: PX })}
+              {shown?.roomId === TOP && (
+                <div data-testid="tl-preview" className="pointer-events-none absolute inset-y-1 z-10 rounded-xs border-2 border-accent bg-accent-soft/70 px-1 text-[11px] font-semibold text-accent tabular-nums"
+                  style={{ left: (shown.span.start - open) * PX, width: (shown.span.end - shown.span.start) * PX }}>
+                  {fmtMin(shown.span.start)}-{fmtMin(shown.span.end)}
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -1077,6 +1077,75 @@ async function trackPoint(page, room, time) {
   await row.locator("[data-absence]").click();
   await page.waitForTimeout(300);
   check("不在の帯を押すと編集画面（担当者・理由が入っている）", await dlg.getByLabel("不在の担当者").inputValue() === "扇" && await dlg.getByLabel("不在の理由").inputValue() === "外出");
+  check("既存の不在の編集画面には「来店予定／不在」の切り替えは出ない", await dlg.getByRole("group", { name: "登録する内容" }).count() === 0);
+  await closeSheet(page);
+
+  console.log("--- 管理画面：一般来店の行の空いているところから登録");
+  const topPt = async (time, dx = 7) => {
+    const tr = page.locator("[data-top-track]");
+    await tr.evaluate((el, x) => { el.closest("[data-timeline]").scrollLeft = Math.max(0, x - 140); }, (M(time) - ADMIN_OPEN) * PX);
+    const b = await tr.boundingBox();
+    return { x: b.x + (M(time) - ADMIN_OPEN) * PX + dx, y: b.y + b.height - 8 };
+  };
+  const tap = async (time) => { const p = await topPt(time); await page.mouse.click(p.x, p.y); await page.waitForTimeout(400); };
+  await tap("19:00");
+  check("空いているところをタップすると、その時刻（19:00）で来店予定のフォームが開く（在店時間は指定なし）",
+    await dlg.getByLabel("来店予定の時刻").inputValue() === String(19 * 60) && await dlg.getByLabel("おおよその在店時間").inputValue() === "" && await dlg.getByLabel("来店者の名前").count() === 1);
+  const sw = dlg.getByRole("group", { name: "登録する内容" });
+  check("フォームの上に「来店予定／不在」の切り替えがあり、いまは「来店予定」", await sw.count() === 1
+    && await sw.getByRole("button", { name: "来店予定" }).getAttribute("aria-pressed") === "true" && await sw.getByRole("button", { name: "不在" }).getAttribute("aria-pressed") === "false");
+  await dlg.getByLabel("来店者の名前").fill("飛び込み 様");
+  req = page.waitForRequest((r) => /\/rest\/v1\/visits/.test(r.url()) && r.method() === "POST");
+  await dlg.getByRole("button", { name: "保存" }).click();
+  const tb = (await req).postDataJSON();
+  check("そのまま保存すると、19:00 の来店予定として保存される（在店時間なし）", tb.visit_at === t("19:00") && tb.name === "飛び込み 様" && tb.stay_minutes === null, JSON.stringify(tb));
+  await page.waitForTimeout(400);
+
+  // ドラッグ：19:30〜20:30 → 来店 19:30、おおよその在店時間 60分
+  const a = await topPt("19:30"), b = await topPt("20:15");
+  await page.mouse.move(a.x, a.y); await page.mouse.down(); await page.mouse.move(b.x, b.y, { steps: 6 });
+  check("ドラッグ中は選んでいる範囲（19:30-20:30）が出る", ((await page.getByTestId("tl-preview").textContent()) ?? "").includes("19:30-20:30"));
+  await page.mouse.up(); await page.waitForTimeout(400);
+  check("ドラッグした範囲は「おおよその在店時間」に入る（19:30 来店・60分）",
+    await dlg.getByLabel("来店予定の時刻").inputValue() === String(19 * 60 + 30) && await dlg.getByLabel("おおよその在店時間").inputValue() === "60");
+
+  // 不在に切り替え：同じ時刻から、不在のフォーム
+  await dlg.getByRole("group", { name: "登録する内容" }).getByRole("button", { name: "不在" }).click();
+  await page.waitForTimeout(400);
+  check("「不在」に切り替えると、不在のフォームが開き、時間は選んだ範囲（19:30〜20:30）が入る",
+    await dlg.getByLabel("不在の担当者").count() === 1 && await dlg.getByLabel("不在の開始時刻").inputValue() === String(19 * 60 + 30) && await dlg.getByLabel("不在の終了時刻").inputValue() === String(20 * 60 + 30));
+  await dlg.getByLabel("不在の担当者").fill("高山");
+  req = page.waitForRequest((r) => /\/rest\/v1\/absences/.test(r.url()) && r.method() === "POST");
+  await dlg.getByRole("button", { name: "保存" }).click();
+  const ab2 = (await req).postDataJSON();
+  check("不在として保存される（高山・19:30〜20:30）", ab2.staff_name === "高山" && ab2.start_at === t("19:30") && ab2.end_at === t("20:30"), JSON.stringify(ab2));
+  await page.waitForTimeout(400);
+  await tap("19:00");
+  await dlg.getByRole("group", { name: "登録する内容" }).getByRole("button", { name: "不在" }).click();
+  await page.waitForTimeout(300);
+  await dlg.getByRole("group", { name: "登録する内容" }).getByRole("button", { name: "来店予定" }).click();
+  await page.waitForTimeout(300);
+  check("「来店予定」に戻すこともでき、時刻は同じ（19:00）", await dlg.getByLabel("来店者の名前").count() === 1 && await dlg.getByLabel("来店予定の時刻").inputValue() === String(19 * 60));
+  await closeSheet(page);
+  check("既存の来店予定の印を押す動きはそのまま（一覧が開く）と、「来店予定を追加」「不在を追加」のボタンも残っている",
+    await (async () => { await row.locator('[data-visit-mark="900"]').click(); await page.waitForTimeout(300); const ok1 = ((await dlg.textContent()) ?? "").includes("15:00頃　2件"); await closeSheet(page); return ok1; })()
+    && await page.getByRole("button", { name: "来店予定を追加" }).count() === 1 && await page.getByRole("button", { name: "不在を追加" }).count() === 1);
+  await ctx.close();
+}
+{
+  // スマホ（タッチ）：一般来店の行の空いているところをタップ
+  const ctx = await browser.newContext({ ...devices["iPhone 13"], defaultBrowserType: undefined, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  console.log("--- 管理画面（スマホ）：一般来店の行をタップ");
+  const tr = page.locator("[data-top-track]");
+  await tr.evaluate((el, x) => { el.closest("[data-timeline]").scrollLeft = Math.max(0, x - 140); }, (19 * 60 - ADMIN_OPEN) * PX);
+  const bb = await tr.boundingBox();
+  await page.touchscreen.tap(bb.x + (19 * 60 - ADMIN_OPEN) * PX + 7, bb.y + bb.height - 8);
+  await page.waitForTimeout(500);
+  check("スマホでタップすると、その時刻（19:00）の来店予定のフォームが開く（切り替えもある）",
+    await page.getByRole("dialog").getByLabel("来店予定の時刻").inputValue() === String(19 * 60) && await page.getByRole("dialog").getByRole("group", { name: "登録する内容" }).count() === 1);
   await ctx.close();
 }
 {
