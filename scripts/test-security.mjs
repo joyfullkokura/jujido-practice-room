@@ -49,11 +49,15 @@ async function cleanup() {
   else if (error) { ng++; console.log(`❌ テストデータの削除に失敗  (${error.code} ${error.message})`); }
   else {
     const d = data?.[0] ?? {};
-    console.log(`\n--- 後片付け：予約 ${d.n_reservations}件・予約不可 ${d.n_closures}件・部屋 ${d.n_rooms}件・楽器 ${d.n_hall_extras}件・会場費の請求 ${d.n_bills ?? 0}件 を削除`);
+    console.log(`\n--- 後片付け：予約 ${d.n_reservations}件・予約不可 ${d.n_closures}件・部屋 ${d.n_rooms}件・楽器 ${d.n_hall_extras}件・会場費の請求 ${d.n_bills ?? 0}件・来店予定 ${d.n_visits ?? 0}件・不在 ${d.n_absences ?? 0}件 を削除`);
     const left = (await c.from("reservations").select("id").eq("name", "__TEST__").gte("start_at", "2099-01-01T00:00:00+09:00").limit(1)).data ?? [];
     check("テストで作った予約は残っていない", left.length === 0, `${left.length}件`);
     const leftC = (await c.from("closures").select("id").eq("reason", "__TEST__").limit(1)).data ?? [];
     check("テストで作った予約不可枠は残っていない", leftC.length === 0, `${leftC.length}件`);
+    const leftV = await c.from("visits").select("id").eq("name", "__TEST__").limit(1);
+    if (!leftV.error) check("テストで作った来店予定は残っていない", (leftV.data ?? []).length === 0, `${(leftV.data ?? []).length}件`);
+    const leftA = await c.from("absences").select("id").eq("staff_name", "__TEST__").limit(1);
+    if (!leftA.error) check("テストで作った不在は残っていない", (leftA.data ?? []).length === 0, `${(leftA.data ?? []).length}件`);
     const leftB = await c.from("lesson_bills").select("id").eq("student_name", "__TEST__").limit(1);
     if (!leftB.error) check("テストで作った会場費の請求は残っていない", (leftB.data ?? []).length === 0, `${(leftB.data ?? []).length}件`);
   }
@@ -1113,6 +1117,89 @@ if (!has004) {
         const au3 = (await a.from("audit_log").select("action, after").eq("table_name", "lesson_bills").eq("row_id", String(billY.id))).data ?? [];
         check("請求の作成と入金・金額の変更が変更履歴に残る", au3.some((x) => x.action === "insert") && au3.filter((x) => x.action === "update").length >= 3, `${au3.length}件`);
       }
+
+      // ───────── 一般来店の行：来店予定・不在（migration 017）。テストデータは __TEST__・2099年だけ ─────────
+      const probe17 = await a.from("visits").select("id").limit(1);
+      if (probe17.error) {
+        console.log("\n⚠ migration 017 が未実行のため、来店予定・不在のテストはスキップ");
+      } else {
+        console.log("--- 一般来店の行：来店予定・不在（migration 017）");
+        const insV = (o = {}) => a.from("visits").insert({ visit_at: at("15:00", d1), name: "__TEST__", ...o }).select("id");
+        const insA = (o = {}) => a.from("absences").insert({ staff_name: "__TEST__", start_at: at("13:00", d1), end_at: at("15:00", d1), ...o }).select("id");
+
+        // 権限：一般の人・管理者でないユーザーは、読むことも書くこともできない（一般の画面には何も出ない）
+        r = await sb.from("visits").select("id");
+        check("一般の人は来店予定を読めない", denied(r), desc(r));
+        r = await sb.from("absences").select("id");
+        check("一般の人は不在を読めない", denied(r), desc(r));
+        r = await sb.from("visits").insert({ visit_at: at("15:00", d1), name: "__TEST__" });
+        check("一般の人は来店予定を追加できない", !!r.error, desc(r));
+        r = await sb.from("absences").insert({ staff_name: "__TEST__", start_at: at("13:00", d1), end_at: at("15:00", d1) });
+        check("一般の人は不在を追加できない", !!r.error, desc(r));
+        const { c: u10 } = await login(env.TEST_USER_EMAIL, env.TEST_USER_PASSWORD);
+        if ((await u10.rpc("is_admin")).data === false) {
+          r = await u10.from("visits").select("id");
+          check("管理者でないユーザーは来店予定を読めない", denied(r), desc(r));
+          r = await u10.from("absences").select("id");
+          check("管理者でないユーザーは不在を読めない", denied(r), desc(r));
+          r = await u10.from("visits").insert({ visit_at: at("15:00", d1), name: "__TEST__" });
+          check("管理者でないユーザーは来店予定を追加できない", !!r.error, desc(r));
+          r = await u10.from("absences").insert({ staff_name: "__TEST__", start_at: at("13:00", d1), end_at: at("15:00", d1) });
+          check("管理者でないユーザーは不在を追加できない", !!r.error, desc(r));
+        }
+        await u10.auth.signOut();
+
+        // 管理者：登録と入力の検証
+        r = await insV({ contact: "000-0000", purpose: "repair", cars: 2, stay_minutes: 30, note: "n", staff: "s" });
+        const vid = r.data?.[0]?.id;
+        check("来店予定を登録できる（名前・連絡先・目的・お車・在店時間・備考・受付担当）", !!vid, desc(r));
+        for (const [label, o] of [
+          ["存在しない来店の目的", { purpose: "x" }], ["マイナスの台数", { cars: -1 }], ["21台", { cars: 21 }],
+          ["15分単位でない在店時間（20分）", { stay_minutes: 20 }], ["15分未満の在店時間（0分）", { stay_minutes: 0 }],
+          ["15分単位でない来店時刻（15:10）", { visit_at: at("15:10", d1) }], ["空の名前", { name: "  " }], ["51文字の名前", { name: "あ".repeat(51) }],
+        ]) {
+          r = await insV(o);
+          check(`来店予定：${label}は拒否 (23514)`, r.error?.code === "23514", desc(r));
+        }
+        r = await insA();
+        const aid = r.data?.[0]?.id;
+        check("不在を登録できる（担当者・13:00〜15:00）", !!aid, desc(r));
+        for (const [label, o] of [
+          ["終了が開始より前", { start_at: at("15:00", d1), end_at: at("13:00", d1) }], ["15分単位でない開始（13:10）", { start_at: at("13:10", d1) }],
+          ["空の担当者", { staff_name: " " }], ["41文字の理由", { reason: "あ".repeat(41) }],
+        ]) {
+          r = await insA(o);
+          check(`不在：${label}は拒否 (23514)`, r.error?.code === "23514", desc(r));
+        }
+
+        // 来店予定は部屋を使わない：部屋の予約・駐車場の上限・一般の画面の案内には影響しない
+        if (third15) {
+          r = await a.from("visits").insert({ visit_at: at("19:00", d1), name: "__TEST__", cars: lim, purpose: "trial" }).select("id");
+          const big = r.data?.[0]?.id;
+          check(`来店予定の車が上限（${lim}台）分あっても登録できる（駐車場の上限で拒否しない）`, !!big, desc(r));
+          r = await mk({ course: "__T_V__", room_id: third15, start_time: "19:00", end_time: "20:00", parking: lim }, true, 14);
+          check(`同じ時刻に定期レッスン（${lim}台）を登録できる：来店予定の車は上限の判定に入らない`, !r.error && (r.data ?? []).length > 0 && r.data.every((x) => x.ok), desc(r));
+          r = await info15(d1, d1);
+          check("一般の画面の駐車場の案内にも来店予定の車は入らない（19:00台に「利用できない」時間帯が出ない）",
+            !r.error && !(r.data ?? []).some((x) => x.kind === "parking_busy" && new Date(x.start_at).getTime() < Date.parse(at("20:00", d1)) && new Date(x.end_at).getTime() > Date.parse(at("18:30", d1))), desc(r));
+          r = await sb.rpc("create_reservation", { p_room_id: third15, p_start_at: at("19:00", d1), p_end_at: at("19:30", d1), p_name: "__TEST__" });
+          check("来店予定と同じ時刻でも、部屋の予約は一般の人から普通に入る（部屋の重なり判定に入らない。閉店が19:30より早い店では確認を省く）", closeM < 19 * 60 + 30 || !r.error, desc(r));
+        }
+
+        // 削除・書き換え・履歴
+        r = await a.from("visits").update({ deleted_at: "2000-01-01T00:00:00Z" }).eq("id", vid).select("deleted_at");
+        const delAt = r.data?.[0]?.deleted_at;
+        check("削除（論理削除）できる。削除日時は DB が今の時刻で記録する", !!delAt && !delAt.startsWith("2000"), desc(r));
+        r = await a.from("visits").delete().eq("id", vid).select();
+        check("来店予定の行そのものは削除できない（行は残る）", denied(r), desc(r));
+        r = await a.from("visits").update({ created_at: "2000-01-01T00:00:00Z" }).eq("id", vid).select();
+        check("作成日時は書き換えられない", !!r.error, desc(r));
+        r = await a.from("absences").update({ deleted_at: new Date().toISOString() }).eq("id", aid).select("deleted_at");
+        check("不在も削除（論理削除）できる", !!r.data?.[0]?.deleted_at, desc(r));
+        const au4 = (await a.from("audit_log").select("action, table_name").in("table_name", ["visits", "absences"]).in("row_id", [String(vid), String(aid)])).data ?? [];
+        check("来店予定・不在の追加と削除が変更履歴に残る", au4.filter((x) => x.table_name === "visits").length >= 2 && au4.filter((x) => x.table_name === "absences").length >= 2, `${au4.length}件`);
+      }
+
 
 
     }

@@ -31,8 +31,8 @@ export const RESERVATIONS = [
   R(1, "11:00", "12:30", "山田 太郎", { status: "tentative", school: "○○中学校", source: "○○中", price_net: 1500, price_total: 1650 }),
   R(1, "17:15", "18:45", "佐藤 花子", { school: "△△高校", source: "△△高", payment: "paid", price_net: 1500, price_total: 1650 }),
   R(2, "13:00", "14:00", "ピアノ調律", { category: "maint", payment: "free" }),
-  R(3, "16:00", "17:00", "生徒 12", { category: "lesson", teacher: "高山", course: "ピアノ初級", payment: "free", series_id: "s1", lesson_id: 1 }),
-  R(3, "17:00", "18:00", "生徒 5", { category: "pass", teacher: "三吉", payment: "free", status: "used" }),
+  R(3, "16:00", "17:00", "生徒 12", { category: "lesson", teacher: "高山", course: "ピアノ初級", payment: "free", series_id: "s1", lesson_id: 1, parking: 5 }),
+  R(3, "17:00", "18:00", "生徒 5", { category: "pass", teacher: "三吉", payment: "free", status: "used", lesson_id: 1, parking: 4 }),
   R(4, "10:00", "11:30", "体験 鈴木", { category: "trial", teacher: "戸嶋", payment: "free" }),
   R(5, "13:00", "15:00", "発表会リハーサル", { category: "event", people: 12, payment: "unpaid" }),
   R(4, "15:00", "16:00", "田中 次郎", { status: "cancelled", cancelled_at: t("09:30") }),
@@ -124,10 +124,18 @@ export const BILLS = [
   B(3, 4, "2026-11", "田中 美咲", "高山", "ピアノ中級", 3, 10000, 25, 2500, "unpaid"),
   B(4, 1, "2026-12", "山本 花", "高山", "ピアノ初級", 4, 12000, 25, 3000, "unpaid"),
 ];
+// 一般来店の行（migration 017）：15:00頃に2件・11:00頃に1件の来店予定、扇の不在 13:00〜15:00
+const V = (id, at, name, o = {}) => ({ id, visit_at: t(at), name, contact: null, purpose: "other", cars: 0, stay_minutes: null, note: null, staff: "受付", ...o });
+export const VISITS = [
+  V(1, "11:00", "木村 様", { purpose: "browse", contact: "090-1111-2222" }),
+  V(2, "15:00", "山田 様", { purpose: "repair", contact: "090-3333-4444", cars: 1, stay_minutes: 30, note: "ギターの調整" }),
+  V(3, "15:00", "佐々木 様", { purpose: "trial", cars: 1 }),
+];
+export const ABSENCES = [{ id: 1, staff_name: "扇", start_at: t("13:00"), end_at: t("15:00"), reason: "外出" }];
 export const CLOSURES = [{ id: 1, room_id: null, start_at: t("20:00"), end_at: t("21:00"), reason: "店の都合" }];
 
 /** ログイン済みの管理者として /admin を開く */
-export async function openAdmin(page, url, { rooms = ROOMS, reservations = RESERVATIONS, closures = CLOSURES, hours = [], shop = SHOP } = {}) {
+export async function openAdmin(page, url, { rooms = ROOMS, reservations = RESERVATIONS, closures = CLOSURES, hours = [], shop = SHOP, shopTables = true } = {}) {
   await page.route(/\/auth\/v1\/token/, (r) => r.fulfill({ json: session }));
   await page.route(/\/auth\/v1\/user/, (r) => r.fulfill({ json: session.user }));
   await page.route(/\/rest\/v1\/rpc\/is_admin/, (r) => r.fulfill({ json: true }));
@@ -137,6 +145,10 @@ export async function openAdmin(page, url, { rooms = ROOMS, reservations = RESER
     instruments: x.instruments, capacity: x.capacity, is_hall: x.is_hall, is_public: x.is_public, total: quote(rooms, { p_category: "rental", p_room_id: x.id,
       p_start_at: t("10:00"), p_end_at: t("11:00"), p_people: 1 })[0].total })) }));
   await page.route(/\/rest\/v1\/hall_extras/, (r) => r.fulfill({ json: EXTRAS }));
+  // shopTables=false：来店予定・不在のテーブルがない状態（migration 017 の前）
+  const noTable = (r) => r.fulfill({ status: 404, json: { code: "42P01", message: "relation does not exist" } });
+  await page.route(/\/rest\/v1\/visits/, (r) => !shopTables ? noTable(r) : r.request().method() === "GET" ? r.fulfill({ json: VISITS }) : r.fulfill({ status: 201, body: "" }));
+  await page.route(/\/rest\/v1\/absences/, (r) => !shopTables ? noTable(r) : r.request().method() === "GET" ? r.fulfill({ json: ABSENCES }) : r.fulfill({ status: 201, body: "" }));
   await page.route(/\/rest\/v1\/lesson_bills/, (r) => {
     if (r.request().method() !== "GET") return r.fulfill({ status: 204, body: "" });
     const m = /month=eq\.(\d{4}-\d{2}-\d{2})/.exec(r.request().url())?.[1];

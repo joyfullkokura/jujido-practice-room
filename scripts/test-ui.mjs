@@ -37,7 +37,7 @@ const LINE_MSG = "駐車場は定期レッスンが優先となりますので�
 
 /** 一般の料金（税込）：有料の設定なら 1時間 1,000円＋税。PRICE_ON=false で「無料の設定」（null が返る） */
 let PRICE_ON = true;
-async function open(ctxOpts, path = "/", now = NOW, info = LESSON_INFO) {
+async function open(ctxOpts, path = "/", now = NOW, info = LESSON_INFO, before = null) {
   const ctx = await browser.newContext({ ...ctxOpts, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
   const page = await ctx.newPage();
   await page.clock.setFixedTime(new Date(now));
@@ -54,6 +54,7 @@ async function open(ctxOpts, path = "/", now = NOW, info = LESSON_INFO) {
   await page.route(/\/rest\/v1\/booked_slots/, (r) => r.fulfill({ json: SLOTS }));
   await page.route(/\/rest\/v1\/closures/, (r) => r.fulfill({ json: CLOSURES }));
   await page.route(/\/rest\/v1\/business_hours/, (r) => r.fulfill({ json: [] }));
+  if (before) before(page);
   await page.goto(url + path, { waitUntil: "networkidle" });
   await page.waitForTimeout(500);
   return { ctx, page };
@@ -993,6 +994,111 @@ async function trackPoint(page, room, time) {
   check("会場費 ¥7,500（3件）・前月との差・未収 ¥5,500", v.includes("会場費・3件¥7,500") && v.includes("前月 ¥0（差 +¥7,500）") && v.includes("未収 ¥5,500"), v.slice(0, 120));
   check("売上合計（貸出＋会場費）= ¥3,300 ＋ ¥7,500 = ¥10,800", v.includes("¥10,800") && v.includes("貸出 ¥3,300 ＋ 会場費 ¥7,500"));
   check("講師別の会場費が出る（高山 ¥5,500・三吉 ¥2,000）", ((await page.getByRole("list", { name: "講師別の会場費" }).textContent()) ?? "").includes("高山") && ((await page.getByRole("list", { name: "講師別の会場費" }).textContent()) ?? "").includes("¥5,500"));
+  await ctx.close();
+}
+
+// ───────── 管理画面：一般来店の行（フェーズ⑤） ─────────
+// 今日の 11/27：定期レッスン 16:00〜17:00（5台）と 17:00〜18:00（4台）→ 前後30分を含むと 15:30〜17:30 が5台、16:30〜17:30 は重なって9台（上限9台）
+//   来店予定の車：山田様（15:00・在店30分・1台）、佐々木様（15:00・時間なし＝60分・1台）
+{
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  console.log("--- 管理画面：一般来店の行");
+  const row = page.locator("[data-top-row]");
+  check("予約表の一番上に「一般来店」の行がある", await row.count() === 1 && ((await row.textContent()) ?? "").includes("一般来店"));
+  const marks = (await row.locator("[data-visit-mark]").allTextContents()).map((x) => x.trim());
+  check("来店予定は点（時刻と件数だけ）：「11:00頃 1件」「15:00頃 2件」。名前は出ない", marks.join("|") === "11:00頃 1件|15:00頃 2件" && !((await row.textContent()) ?? "").includes("山田"), marks.join("|"));
+  const ab = ((await row.locator("[data-absence]").textContent()) ?? "").trim();
+  check("不在は帯で「扇 不在 13:00〜15:00　外出」", ab === "扇 不在 13:00〜15:00　外出", ab);
+  const runs = await row.locator("[data-run]").evaluateAll((els) => els.map((e) => ({ t: e.textContent.trim(), near: e.hasAttribute("data-near"), title: e.getAttribute("title") })));
+  const txt = runs.map((r) => r.t).join("|");
+  check("駐車場の帯（「来2」＝来店の車だけ）：15:00〜15:30 は来店2台、15:30〜16:00 は 定期5＋来店1、16:00〜16:30 は5、16:30〜17:30 は9、17:30〜18:30 は4",
+    txt === "来2|5＋1|5|9|4", txt);
+  check("上限（9台）に達する 16:30〜17:30 だけが強調（赤）される", runs.map((r) => r.near).join(",") === "false,false,false,true,false", runs.map((r) => r.near).join(","));
+  check("台数のうち、来店予定の車は「目安」として別に数えられる（定期レッスンの上限判定には入らない）", runs[1].title.includes("定期レッスン 5台＋来店予定 1台") && runs[0].title.includes("定期レッスン 0台＋来店予定 2台"), runs[1].title);
+
+  console.log("--- 管理画面：来店予定の詳細・追加・削除");
+  const dlg = page.getByRole("dialog");
+  await row.locator('[data-visit-mark="900"]').click();
+  await page.waitForTimeout(400);
+  const lt = (await dlg.textContent()) ?? "";
+  check("印を押すと、その時刻の来店予定が一覧で開く（名前・連絡先・目的・お車・在店時間・備考・受付担当）",
+    lt.includes("15:00頃　2件") && lt.includes("山田 様") && lt.includes("修理の相談") && lt.includes("090-3333-4444") && lt.includes("あり・1台") && lt.includes("在店 約30分") && lt.includes("ギターの調整") && lt.includes("受付担当：受付"), lt.slice(0, 120));
+  await dlg.getByRole("button", { name: "この時刻に追加" }).click();
+  await page.waitForTimeout(300);
+  check("追加の入力画面：時刻の初期値は 15:00", await dlg.getByLabel("来店予定の時刻").inputValue() === "900");
+  await dlg.getByRole("button", { name: "保存" }).click();
+  check("名前がないと保存できない", await dlg.getByText("名前を入力してください。").count() === 1);
+  await dlg.getByLabel("来店者の名前").fill("高橋 様");
+  await dlg.getByLabel("来店者の連絡先").fill("080-0000-1111");
+  await dlg.getByLabel("来店の目的").selectOption("repair");
+  await dlg.getByLabel("お車の利用").selectOption("yes");
+  await dlg.getByLabel("お車の台数").fill("2");
+  await dlg.getByLabel("おおよその在店時間").selectOption("45");
+  await dlg.getByLabel("来店予定の備考").fill("バイオリンの弦");
+  let req = page.waitForRequest((r) => /\/rest\/v1\/visits/.test(r.url()) && r.method() === "POST");
+  await dlg.getByRole("button", { name: "保存" }).click();
+  const vb = (await req).postDataJSON();
+  check("来店予定の保存内容（時刻・名前・連絡先・目的・台数・在店時間・備考・受付担当）",
+    vb.visit_at === t("15:00") && vb.name === "高橋 様" && vb.contact === "080-0000-1111" && vb.purpose === "repair" && vb.cars === 2 && vb.stay_minutes === 45 && vb.note === "バイオリンの弦" && vb.staff === "admin", JSON.stringify(vb));
+  await page.waitForTimeout(400);
+  await row.locator('[data-visit-mark="660"]').click();
+  await page.waitForTimeout(300);
+  await dlg.getByRole("button", { name: "編集" }).click();
+  await page.waitForTimeout(300);
+  page.once("dialog", (d) => d.accept());
+  req = page.waitForRequest((r) => /\/rest\/v1\/visits/.test(r.url()) && r.method() === "PATCH");
+  await dlg.getByRole("button", { name: "削除" }).click();
+  check("削除は行を残して削除日時を入れる", !!(await req).postDataJSON().deleted_at);
+  await page.waitForTimeout(300);
+
+  console.log("--- 管理画面：不在の追加・編集");
+  await page.getByRole("button", { name: "不在を追加" }).click();
+  await page.waitForTimeout(300);
+  await dlg.getByRole("button", { name: "保存" }).click();
+  check("担当者がないと保存できない", await dlg.getByText("担当者の名前を入力してください。").count() === 1);
+  await dlg.getByLabel("不在の担当者").fill("三吉");
+  await dlg.getByLabel("不在の開始時刻").selectOption(String(10 * 60));
+  await dlg.getByLabel("不在の終了時刻").selectOption(String(9 * 60));
+  await dlg.getByRole("button", { name: "保存" }).click();
+  check("終了が開始より前なら保存できない", await dlg.getByText("終了は開始より後にしてください。").count() === 1);
+  await dlg.getByLabel("不在の終了時刻").selectOption(String(12 * 60));
+  await dlg.getByLabel("不在の理由").fill("納品");
+  req = page.waitForRequest((r) => /\/rest\/v1\/absences/.test(r.url()) && r.method() === "POST");
+  await dlg.getByRole("button", { name: "保存" }).click();
+  const abody = (await req).postDataJSON();
+  check("不在の保存内容（担当者・10:00〜12:00・理由）", abody.staff_name === "三吉" && abody.start_at === t("10:00") && abody.end_at === t("12:00") && abody.reason === "納品", JSON.stringify(abody));
+  await page.waitForTimeout(400);
+  await row.locator("[data-absence]").click();
+  await page.waitForTimeout(300);
+  check("不在の帯を押すと編集画面（担当者・理由が入っている）", await dlg.getByLabel("不在の担当者").inputValue() === "扇" && await dlg.getByLabel("不在の理由").inputValue() === "外出");
+  await ctx.close();
+}
+{
+  // 一般の予約画面には、一般来店の行も来店予定・不在も出ない
+  const seen = [];
+  const { ctx, page } = await open({ viewport: { width: 1366, height: 900 } }, "/", NOW, LESSON_INFO,
+    (pg) => pg.on("request", (r) => { if (/\/rest\/v1\/(visits|absences)/.test(r.url())) seen.push(r.url()); }));
+  console.log("--- 一般の画面：一般来店は出ない");
+  const html = (await page.content()) ?? "";
+  check("「一般来店」の行・来店予定・不在・駐車場の台数の数字は出ない", !html.includes("一般来店") && !html.includes("来店予定") && !html.includes("不在") && !html.includes("data-top-row"));
+  const p = await pubPoint(page, 1, "13:00");
+  await page.mouse.click(p.x, p.y);
+  await page.waitForTimeout(500);
+  check("一般の画面は、予約表の表示・予約フォームを開いても visits・absences（来店予定・不在）を一度も読みにいかない", seen.length === 0, seen.join(" "));
+  await ctx.close();
+}
+{
+  // 来店予定・不在が読めない（migration 017 の前など）：「一般来店」の行ごと出さない
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url, { shopTables: false });
+  console.log("--- 管理画面：一般来店のテーブルがないとき");
+  check("行も追加ボタンも出ず、ほかの予約表は今までどおり", await page.locator("[data-top-row]").count() === 0
+    && await page.getByRole("button", { name: "来店予定を追加" }).count() === 0 && await page.locator("[data-track]").count() === 5);
   await ctx.close();
 }
 

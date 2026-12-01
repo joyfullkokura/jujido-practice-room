@@ -1,10 +1,12 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
-import { addDays, fmtDate, nowJST } from "@/lib/date";
+import { addDays, fmtDate, fromISO, nowJST } from "@/lib/date";
 import { CATEGORIES, CATEGORY_KEYS, isActive } from "@/lib/booking";
 import { useShopCalendar } from "@/lib/useShopCalendar";
-import { describe, explain, fetchReservations, fetchWindow, type ReservationRow, type RoomRow } from "@/lib/admin";
+import { DEFAULT_LESSON_SETTINGS, describe, explain, fetchLessonSettings, fetchReservations, fetchTeachers, fetchWindow, type LessonSettings, type ReservationRow, type RoomRow } from "@/lib/admin";
+import { fetchShopDay, parkingRuns, visitGroups, type AbsenceRow, type VisitRow } from "@/lib/shopRow";
+import { AbsenceSheet, ROW_H, ShopRowContent, VisitSheet } from "@/components/admin/ShopRow";
 import Timeline, { type TLRow } from "@/components/Timeline";
 import BookingEditor, { draftOf, newDraft, type Draft } from "@/components/admin/BookingEditor";
 import MoveSessionSheet, { type MoveTarget } from "@/components/admin/MoveSessionSheet";
@@ -24,6 +26,12 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
   const [reloadKey, setReloadKey] = useState(0);
   const [editing, setEditing] = useState<Draft | null>(null);
   const [moving, setMoving] = useState<MoveTarget | null>(null);
+  // 一般来店の行（来店予定・不在）。読めなければ null（migration 017 の前など）＝行ごと出さない
+  const [shop, setShop] = useState<{ visits: VisitRow[]; absences: AbsenceRow[] } | null>(null);
+  const [cfg, setCfg] = useState<LessonSettings>(DEFAULT_LESSON_SETTINGS);
+  const [teachers, setTeachers] = useState<string[]>([]);
+  const [visitUi, setVisitUi] = useState<{ min: number; items: VisitRow[] } | null>(null);
+  const [absenceUi, setAbsenceUi] = useState<AbsenceRow | "new" | null>(null);
   const { hoursOf, closedOf, range: shopRange } = useShopCalendar(date, date, reloadKey);
   // 予約表の時間帯：設定（既定 9:00〜21:00）を基本に、営業時間がそれより広ければ広げる
   const [base, setBase] = useState({ open: 9 * 60, close: 21 * 60 });
@@ -42,8 +50,19 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
     const { data, error } = await fetchReservations(date, date);
     setError(error ? explain(error) : "");
     setRows(data ?? []);
+    setShop(await fetchShopDay(date));
   }, [date]);
   useEffect(() => { load(); }, [load, reloadKey]);
+  useEffect(() => { fetchLessonSettings().then(setCfg); fetchTeachers().then(({ data }) => setTeachers((data ?? []).filter((t) => t.active).map((t) => t.name))); }, []);
+
+  // 駐車場の状況：定期レッスン（前後の余白を含む）の台数と、来店予定の車（目安）
+  const runs = useMemo(() => parkingRuns(
+    rows.filter((r) => r.lesson_id && r.parking > 0 && r.status !== "cancelled" && r.status !== "released" && !r.deleted_at).map((r) => {
+      const d = describe(r);
+      return { start: Math.max(0, d.start - cfg.lesson_buffer_min), end: Math.min(24 * 60, d.end + cfg.lesson_buffer_min), cars: r.parking };
+    }),
+    (shop?.visits ?? []).map((v) => ({ at: fromISO(v.visit_at).min, stay: v.stay_minutes, cars: v.cars })),
+  ), [rows, shop, cfg.lesson_buffer_min]);
 
   const active = rows.filter(isActive);
   const cancelled = rows.filter((r) => r.status === "cancelled");
@@ -81,6 +100,12 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
         <Button variant="primary" onClick={() => open({ room_id: rooms[0]?.id ?? 0, start: hours?.open ?? 600, end: (hours?.open ?? 600) + 60 })} disabled={!rooms.length}>
           新規予約
         </Button>
+        {shop && (
+          <>
+            <Button onClick={() => setVisitUi({ min: now.date === date ? Math.ceil(now.min / 15) * 15 : 15 * 60, items: [] })}>来店予定を追加</Button>
+            <Button onClick={() => setAbsenceUi("new")}>不在を追加</Button>
+          </>
+        )}
         <span className="ml-auto text-sm font-semibold tabular-nums">
           {fmtDate(date)}{!hours && <span className="ml-2 text-red-700">定休日</span>}　{active.length}件
         </span>
@@ -99,7 +124,19 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
         scrollTo={{ key: date, minute: date === now.date ? now.min - 60 : (hours?.open ?? range.open) }}
         selection={editing && !editing.id && editing.date === date ? { roomId: editing.room_id, start: editing.start, end: editing.end } : null}
         onPick={(roomId, s) => open({ room_id: roomId, ...s })}
-        onItem={(id) => { const r = rows.find((x) => x.id === id); if (r) setEditing(draftOf(r)); }} />
+        onItem={(id) => { const r = rows.find((x) => x.id === id); if (r) setEditing(draftOf(r)); }}
+        topRow={shop ? {
+          label: "一般来店", note: "管理者だけに表示", height: ROW_H,
+          render: ({ open: o, px }) => (
+            <ShopRowContent date={date} open={o} px={px} runs={runs} limit={cfg.parking_limit} absences={shop.absences}
+              groups={visitGroups(shop.visits)} onAbsence={(a) => setAbsenceUi(a)} onGroup={(g) => setVisitUi(g)} />
+          ),
+        } : undefined} />
+      {shop && (
+        <p className="px-4 pt-2 text-xs text-neutral-500 md:px-0" data-testid="shop-help">
+          「一般来店」の行：上の帯＝駐車場の台数（定期レッスン＋来店予定の車は目安。上限 {cfg.parking_limit}台、近いと赤）、黄色＝担当者の不在、印＝来店予定（「15:00頃 2件」。押すと詳細）。お客さんの画面には出ません。
+        </p>
+      )}
       <p className="px-4 pt-2 text-xs text-neutral-500 md:px-0">空いている時間を押すと1時間で新規予約（PC はドラッグで範囲指定）。予約を押すと編集。</p>
 
       {cancelled.length > 0 && (
@@ -122,6 +159,14 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
         <BookingEditor initial={editing} rooms={rooms} others={rows} hoursOf={hoursOf} closedOf={closedOf} range={range}
           onClose={() => setEditing(null)} onMove={(t) => { setEditing(null); setMoving(t); }}
           onSaved={(d) => { setEditing(null); setDate(d); setReloadKey((k) => k + 1); }} />
+      )}
+      {visitUi && (
+        <VisitSheet date={date} minute={visitUi.min} items={visitUi.items} staff={staff} onClose={() => setVisitUi(null)}
+          onSaved={() => { setVisitUi(null); setReloadKey((k) => k + 1); }} />
+      )}
+      {absenceUi && (
+        <AbsenceSheet date={date} absence={absenceUi === "new" ? null : absenceUi} teachers={teachers} onClose={() => setAbsenceUi(null)}
+          onSaved={() => { setAbsenceUi(null); setReloadKey((k) => k + 1); }} />
       )}
       {moving && <MoveSessionSheet target={moving} rooms={rooms} onClose={() => setMoving(null)} onDone={() => { setMoving(null); setReloadKey((k) => k + 1); }} />}
     </div>

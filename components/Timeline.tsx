@@ -32,7 +32,7 @@ const PX = QW / 15;       // 1分あたり
  * 空いているところをクリック（タップ）で範囲を選ぶ。PC はマウスでドラッグもできる。
  * 予約ブロックは onItem があれば押せる（管理画面は編集、一般の画面は押せない）。
  */
-export default function Timeline({ rows, range, hours, now, selection, onPick, onItem, rules, scrollTo }: {
+export default function Timeline({ rows, range, hours, now, selection, onPick, onItem, rules, scrollTo, topRow }: {
   rows: TLRow[];
   range: { open: number; close: number };
   /** その日の営業時間（外側は灰色。管理者は営業時間外も登録できる）。null は休業日 */
@@ -45,6 +45,8 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
   rules?: PickRules;
   /** key が変わったとき（日付を変えたときなど）、minute の少し手前まで横スクロールする */
   scrollTo?: { key: string; minute: number };
+  /** 部屋の行の上に置く特別な行（管理画面の「一般来店」）。選択はできない。render は分→x座標の変換（px/分・開始の分）を受け取る */
+  topRow?: { label: string; note?: string; height: number; render: (g: { open: number; px: number }) => React.ReactNode };
 }) {
   const { open, close } = range;
   const width = (close - open) * PX;
@@ -127,6 +129,18 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
             ))}
           </div>
         </div>
+
+        {topRow && (
+          <div className="flex border-b-2 border-neutral-300 bg-neutral-50" style={{ height: topRow.height }} data-top-row>
+            <div className="sticky left-0 z-20 flex w-[var(--tl-label)] shrink-0 flex-col justify-center border-r border-neutral-200 bg-neutral-50 px-2">
+              <p className="truncate text-sm font-semibold">{topRow.label}</p>
+              {topRow.note && <p className="text-[10px] leading-tight text-neutral-500">{topRow.note}</p>}
+            </div>
+            <div className="relative select-none" style={{ width, backgroundImage: "linear-gradient(to right, #d4d4d4 1px, transparent 1px), linear-gradient(to right, #f0f0f0 1px, transparent 1px)", backgroundSize: `${QW * 4}px 100%, ${QW}px 100%` }}>
+              {topRow.render({ open, px: PX })}
+            </div>
+          </div>
+        )}
 
         {rows.map((row) => (
           <div key={row.id} className="flex h-14 border-b border-neutral-200 last:border-b-0" data-room={row.id}>

@@ -20,6 +20,7 @@ for (const [name, opts] of [["pc", { viewport: { width: 1366, height: 900 } }], 
   await page.keyboard.press("Escape"); await page.waitForTimeout(400);
   // ホールの一般貸出（追加楽器・料金）
   const track = page.locator('[data-track="5"]');
+  await track.scrollIntoViewIfNeeded();
   await track.evaluate((el) => { el.closest("[data-timeline]").scrollLeft = 520; });
   const b = await track.boundingBox();
   await page.mouse.click(b.x + (16 * 60 - 540) * (20 / 15) + 7, b.y + b.height / 2);
