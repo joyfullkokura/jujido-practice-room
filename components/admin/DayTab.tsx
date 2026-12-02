@@ -146,7 +146,8 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
       )}
 
       {!failed && <>
-      <Timeline rows={tlRows} onRoomTap={(id) => setInfoRoom(id)} range={range} hours={hours} now={date === now.date ? now.min : null}
+      <Timeline rows={tlRows} onRoomTap={(id) => setInfoRoom(id)}
+        pullNext={{ label: `${Number(addDays(date, 1).slice(5, 7))}/${Number(addDays(date, 1).slice(8, 10))}`, onGo: () => setDate((d) => addDays(d, 1)) }} range={range} hours={hours} now={date === now.date ? now.min : null}
         scrollTo={{ key: date, minute: date === now.date ? now.min - 60 : (hours?.open ?? range.open) }}
         selection={editing && !editing.id && editing.date === date ? { roomId: editing.room_id, start: editing.start, end: editing.end } : null}
         onPick={(roomId, s) => open({ room_id: roomId, ...s })}

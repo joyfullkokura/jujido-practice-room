@@ -158,6 +158,7 @@ export default function Home() {
 
         <Timeline rows={rows} range={range} hours={hours} now={date === now.date ? now.min : null}
           selection={picked} rules={rules} onRoomTap={(id) => setInfoRoom(id)}
+          pullNext={{ label: `${Number(addDays(date, 1).slice(5, 7))}/${Number(addDays(date, 1).slice(8, 10))}`, onGo: () => go(addDays(date, 1)) }}
           scrollTo={{ key: date, minute: date === now.date ? now.min - 30 : (hours?.open ?? range.open) }}
           onPick={(roomId, s) => setPicked({ roomId, date, ...s })} />
         <Legend />

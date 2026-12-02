@@ -32,7 +32,7 @@ const PX = QW / 15;       // 1分あたり
  * 空いているところをクリック（タップ）で範囲を選ぶ。PC はマウスでドラッグもできる。
  * 予約ブロックは onItem があれば押せる（管理画面は編集、一般の画面は押せない）。
  */
-export default function Timeline({ rows, range, hours, now, selection, onPick, onItem, onRoomTap, rules, scrollTo, topRow }: {
+export default function Timeline({ rows, range, hours, now, selection, onPick, onItem, onRoomTap, rules, scrollTo, topRow, pullNext }: {
   rows: TLRow[];
   range: { open: number; close: number };
   /** その日の営業時間（外側は灰色。管理者は営業時間外も登録できる）。null は休業日 */
@@ -44,6 +44,11 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
   onItem?: (id: number) => void;
   /** 指定すると、部屋の名前を押せる（写真・説明のシートを開く用） */
   onRoomTap?: (roomId: number) => void;
+  /**
+   * 指（タッチ）で、予約表を右端まで送ったあと、さらに左へ引っぱって離すと次の日へ（label は「12/4」など）。
+   * 前の日は iPhone の戻るジェスチャーとぶつかるので、ボタン・日付の帯で切り替える
+   */
+  pullNext?: { label: string; onGo: () => void };
   rules?: PickRules;
   /** key が変わったとき（日付を変えたときなど）、minute の少し手前まで横スクロールする */
   scrollTo?: { key: string; minute: number };
@@ -71,6 +76,44 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
 
   // 今の時刻付近（または指定の時刻）まで自動で横スクロール
   const boxRef = useRef<HTMLDivElement>(null);
+  const [pull, setPull] = useState(0);   // 引っぱっている量（px。0＝引っぱっていない）
+  const pullRef = useRef(pullNext);
+  pullRef.current = pullNext;
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    const DEAD = 24, GO = 72;   // 24px までは何も出さない（誤作動を避ける）。72px 以上で離すと切り替わる
+    let st: { x: number; y: number; state: "wait" | "pull" | "off" } | null = null;
+    const atEnd = () => el.scrollLeft + el.clientWidth >= el.scrollWidth - 1;
+    const start = (e: TouchEvent) => {
+      // 指を置いた時点で、すでに右端まで来ているときだけ数える（途中から勢いよく送って端に着いたときは、次の日に行かない）
+      st = e.touches.length === 1 && pullRef.current && atEnd() && !document.querySelector('[role="dialog"]')
+        ? { x: e.touches[0].clientX, y: e.touches[0].clientY, state: "wait" } : null;
+    };
+    const move = (e: TouchEvent) => {
+      if (!st || st.state === "off") return;
+      const dx = st.x - e.touches[0].clientX, dy = Math.abs(st.y - e.touches[0].clientY);
+      if (st.state === "wait") {
+        if (Math.abs(dx) + dy < 8) return;
+        if (dx > 0 && dx >= dy * 2) st.state = "pull"; else { st.state = "off"; return; }   // 横向きがはっきりしているときだけ（縦スクロール・右へ戻す動きは無視）
+      }
+      if (!atEnd()) { st.state = "off"; setPull(0); return; }
+      setPull(Math.max(0, dx));
+    };
+    const end = (e: TouchEvent) => {
+      const s = st; st = null;
+      if (!s || s.state !== "pull") { setPull(0); return; }
+      const x = e.changedTouches[0]?.clientX ?? s.x;
+      const dx = s.x - x;
+      setPull(0);
+      if (e.type === "touchend" && dx >= GO) pullRef.current?.onGo();
+    };
+    el.addEventListener("touchstart", start, { passive: true });
+    el.addEventListener("touchmove", move, { passive: true });
+    el.addEventListener("touchend", end, { passive: true });
+    el.addEventListener("touchcancel", end, { passive: true });
+    return () => { el.removeEventListener("touchstart", start); el.removeEventListener("touchmove", move); el.removeEventListener("touchend", end); el.removeEventListener("touchcancel", end); };
+  }, []);
   const scrollKey = scrollTo ? `${scrollTo.key}` : "";
   useEffect(() => {
     const el = boxRef.current;
@@ -129,7 +172,8 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
     : [{ start: open, end: close }];
 
   return (
-    <div ref={boxRef} className="overflow-x-auto border-y border-neutral-200 md:border" data-timeline>
+    <div className="relative">
+    <div ref={boxRef} className="overflow-x-auto overscroll-x-contain border-y border-neutral-200 md:border" data-timeline>
       <div style={{ width: `calc(var(--tl-label) + ${width}px)` }} className="[--tl-label:6.5rem] md:[--tl-label:9rem]">
         {/* 時刻の見出し */}
         <div className="flex h-7 border-b border-neutral-200 bg-white">
@@ -240,6 +284,15 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
           </div>
         ))}
       </div>
+    </div>
+    {pullNext && pull > 24 && (
+      <div data-testid="pull-next" aria-hidden className={`pointer-events-none absolute inset-y-0 right-0 flex flex-col items-center justify-center overflow-hidden text-xs font-semibold ${pull >= 72 ? "bg-accent text-white" : "bg-accent-soft text-accent"}`}
+        style={{ width: Math.min(pull - 24, 96) }}>
+        <span className="whitespace-nowrap">→ 次の日</span>
+        <span className="whitespace-nowrap tabular-nums">{pullNext.label}</span>
+        {pull >= 72 && <span className="whitespace-nowrap text-[10px] font-normal">離すと切り替え</span>}
+      </div>
+    )}
     </div>
   );
 }
