@@ -27,6 +27,7 @@ Next.js 16 (App Router) + Supabase + Tailwind CSS。本番: https://jujido-pract
 20. `supabase/migrations/019_room_photos.sql` … 教室の写真・入口から2階までの行き方の写真（Storage の公開バケット room-photos、一覧 room_photos。書き込みは管理者だけ）
 21. `supabase/migrations/020_photo_path_safe_and_test_cleanup.sql` … 写真の場所の制約（なければ足す）、テストデータの後片付けを確実に（__TEST__ の教室・定期レッスン・請求・仮押さえ）
 22. `supabase/migrations/021_reservation_contact.sql` … 一般の予約フォームの連絡先（任意・100文字まで・管理者だけが読める）。create_reservation に p_contact を追加
+23. `supabase/migrations/022_mail_outbox_and_limits.sql` … 予約が入ったときのメール通知（送信待ちの記録・設定・Edge Function への呼び出し・再送）と、いたずら対策（先に取れる日数・同じ接続元からの件数）。設定の手順は docs/mail-notification-setup.md
 
 管理者の追加（SQL Editor）: `insert into admins (user_id) select id from auth.users where email = '…' on conflict do nothing;`
 

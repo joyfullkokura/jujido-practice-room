@@ -21,7 +21,11 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
   pick?: SearchPick | null; onPickUsed?: () => void;
 }) {
   const [now, setNow] = useState(nowJST);
-  const [date, setDate] = useState(() => nowJST().date);
+  // メールのリンク（?date=2026-12-05）から開いたときは、その日を出す
+  const [date, setDate] = useState(() => {
+    try { const q = new URLSearchParams(window.location.search).get("date"); if (q && /^\d{4}-\d{2}-\d{2}$/.test(q)) return q; } catch { /* 読めなければ今日 */ }
+    return nowJST().date;
+  });
   const [rows, setRows] = useState<ReservationRow[]>([]);
   const [error, setError] = useState("");
   const [failed, setFailed] = useState(false);

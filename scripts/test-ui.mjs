@@ -1,7 +1,7 @@
 // 画面の動作テスト（ドラッグ選択・時刻リストの絞り込み）。サンプルデータを使い、DB には触れない
 //   npm run dev を起動した状態で: node scripts/test-ui.mjs [URL]
 import { chromium, devices } from "playwright";
-import { openAdmin, SHOP, mockPhotos } from "./mock-admin.mjs";
+import { openAdmin, SHOP, mockPhotos, mockMail, OB } from "./mock-admin.mjs";
 
 const url = process.argv[2] ?? "http://localhost:3000";
 const DAY = "2026-11-27";
@@ -421,6 +421,7 @@ async function trackPoint(page, room, time) {
   await dlg.getByLabel("予約区分").selectOption("rental");
   await dlg.getByLabel("人数").fill("2");
   await dlg.getByLabel("終了時刻").selectOption(String(M("20:30")));
+  await page.waitForTimeout(700);   // 料金の再計算を待つ
   check("一般教室 2人 1時間30分 → 税抜 ¥1,650・税込 ¥1,815", /税抜 ¥1,650.*税込 ¥1,815/.test(await priceText()), await priceText());
   await dlg.getByLabel("割引（円・税抜）").fill("150");
   check("割引 150円 → 税込 ¥1,650", (await priceText()).includes("税込 ¥1,650"), await priceText());
@@ -565,7 +566,7 @@ async function trackPoint(page, room, time) {
   await page.getByRole("button", { name: "設定", exact: true }).click();
   await page.waitForTimeout(400);
   const subs = await page.getByRole("navigation", { name: "設定の項目" }).getByRole("button").allTextContents();
-  check("設定に 教室・営業時間・臨時休業・料金・行き方の写真・講師・定期レッスン・変更履歴・アカウント がまとまっている", subs.join(",") === "教室,営業時間・休業日,臨時休業・予約不可,料金・楽器,行き方の写真,講師,定期レッスン,変更履歴,アカウント", subs.join(","));
+  check("設定に 教室・営業時間・臨時休業・料金・行き方の写真・通知・講師・定期レッスン・変更履歴・アカウント がまとまっている", subs.join(",") === "教室,営業時間・休業日,臨時休業・予約不可,料金・楽器,行き方の写真,通知・予約の制限,講師,定期レッスン,変更履歴,アカウント", subs.join(","));
 
   await page.getByRole("button", { name: "営業時間・休業日", exact: true }).click();
   await page.waitForTimeout(400);
@@ -1030,6 +1031,7 @@ async function trackPoint(page, room, time) {
   await openAdmin(page, url);
   console.log("--- 管理画面：一般来店の行");
   const row = page.locator("[data-top-row]");
+  await row.waitFor(); await page.waitForTimeout(500);   // 来店予定・不在の読み込みを待つ
   check("予約表の一番上に「一般来店」の行がある", await row.count() === 1 && ((await row.textContent()) ?? "").includes("一般来店"));
   const marks = (await row.locator("[data-visit-mark]").allTextContents()).map((x) => x.trim());
   check("来店予定は点（時刻と件数だけ）：「11:00頃 1件」「15:00頃 2件」。名前は出ない", marks.join("|") === "11:00頃 1件|15:00頃 2件" && !((await row.textContent()) ?? "").includes("山田"), marks.join("|"));
@@ -1564,6 +1566,89 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   await page.waitForTimeout(400);
   const ci = page.getByRole("dialog").getByLabel(/連絡先（任意・管理者のみ閲覧）/);
   check("管理画面の予約の詳細に、連絡先が出る（一般の画面で入れた連絡先。100文字まで）", await ci.inputValue() === "090-1234-5678" && (await ci.getAttribute("maxlength")) === "100", await ci.inputValue());
+  await ctx.close();
+}
+
+
+// ───────── メール通知・予約の制限（管理画面の設定・知らせ） ─────────
+{
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  console.log("--- 管理画面：メール通知・予約の制限");
+  check("メールの記録がなければ、画面の上に知らせは出ない", await page.getByTestId("mail-alert").count() === 0);
+  // 上限で止めた・失敗したメールがある → 画面の上に知らせる
+  let st = await mockMail(page, { rows: [OB(1, "sent"), OB(2, "throttled", { error: "1時間の上限（20通）を超えたため、メールは送りませんでした" }), OB(3, "failed", { error: "送信先の応答：422 The from address is not verified" })] });
+  await page.reload({ waitUntil: "networkidle" });
+  await page.locator("[data-timeline]").waitFor();
+  const alertText = (await page.getByTestId("mail-alert").textContent()) ?? "";
+  check("メール通知を上限で止めた・送信に失敗したときは、画面の上に知らせる（止めた1件・失敗1件）", alertText.includes("上限で止めました") && alertText.includes("1件") && alertText.includes("失敗したものが 1件"), alertText);
+  await page.getByTestId("mail-alert").getByRole("button", { name: /通知・予約の制限/ }).click();
+  await page.waitForTimeout(500);
+  const form = page.getByRole("form", { name: "通知と制限の設定" });
+  check("知らせのボタンから、設定の「通知・予約の制限」が開く", await form.count() === 1);
+  check("通知はオフ・件名の頭は「[テスト]」・差出人は Resend の既定・上限は1時間20通", !(await form.getByLabel("通知をオンにする").isChecked()) && await form.getByLabel("件名の頭").inputValue() === "[テスト]"
+    && (await form.getByLabel("差出人").inputValue()).includes("onboarding@resend.dev") && await form.getByLabel("1時間のメールの上限").inputValue() === "20");
+  check("予約の制限：先に取れる日数 60日・同じ接続元から 1時間10件・1日20件", await form.getByLabel("先に取れる日数").inputValue() === "60" && await form.getByLabel("同じ接続元から、1時間に取れる件数").inputValue() === "10" && await form.getByLabel("同じ接続元から、1日に取れる件数").inputValue() === "20");
+  const list = page.getByRole("list", { name: "メールの記録の一覧" });
+  check("メールの記録に、送信済み・上限で停止・失敗が並び、失敗の理由が出る", await list.locator("li").count() === 3 && ((await list.textContent()) ?? "").includes("送信済み") && ((await list.textContent()) ?? "").includes("上限で停止") && ((await list.textContent()) ?? "").includes("The from address is not verified"));
+  check("再送ボタンは、失敗と上限で停止の行にだけある", await list.locator('li[data-status="sent"] button').count() === 0 && await list.locator('li[data-status="failed"] button').count() === 1 && await list.locator('li[data-status="throttled"] button').count() === 1);
+  await list.locator('li[data-status="failed"]').getByRole("button", { name: "再送" }).click();
+  await page.waitForTimeout(300);
+  check("再送を押すと、mail_outbox_retry が呼ばれる", st.rpc.some((x) => x.name === "mail_outbox_retry" && x.body.p_id === 3));
+  await page.getByRole("button", { name: "状態を更新" }).click();
+  await page.waitForTimeout(300);
+  check("「状態を更新」で mail_outbox_sweep が呼ばれる", st.rpc.some((x) => x.name === "mail_outbox_sweep"));
+  await page.getByRole("button", { name: "テストメールを送る" }).click();
+  await page.waitForTimeout(300);
+  check("「テストメールを送る」で mail_send_test が呼ばれ、案内が出る", st.rpc.some((x) => x.name === "mail_send_test") && ((await page.getByRole("form", { name: "通知と制限の設定" }).textContent()) ?? "").includes("テストメールを送る手続きをしました"));
+  // 設定の保存
+  await form.getByLabel("通知をオンにする").check();
+  await form.getByRole("button", { name: "保存" }).click();
+  check("宛先と URL がないまま通知をオンにはできない（理由が出る）", ((await form.textContent()) ?? "").includes("宛先と Edge Function の URL を入れてください") && st.patches.length === 0);
+  await form.getByLabel("宛先").fill("owner@example.test");
+  await form.getByLabel("Edge Function の URL").fill("http://insecure.example/x");
+  await form.getByRole("button", { name: "保存" }).click();
+  check("URL は https:// 以外は保存できない", ((await form.textContent()) ?? "").includes("https:// で始まる") && st.patches.length === 0);
+  await form.getByLabel("Edge Function の URL").fill("https://abc.supabase.co/functions/v1/notify-reservation");
+  await form.getByLabel("先に取れる日数").fill("45");
+  const shopPatch = page.waitForRequest((r) => /rest\/v1\/shop_settings/.test(r.url()) && r.method() === "PATCH");
+  await form.getByRole("button", { name: "保存" }).click();
+  const sp = (await shopPatch).postDataJSON();
+  await page.waitForTimeout(300);
+  check("保存すると、通知の設定（オン・宛先・URL）が保存される", st.patches.length === 1 && st.patches[0].enabled === true && st.patches[0].to_email === "owner@example.test" && st.patches[0].function_url.startsWith("https://abc.supabase.co/"), JSON.stringify(st.patches[0] ?? {}).slice(0, 160));
+  check("予約の制限（先に取れる日数 45・件数）も保存される", sp.max_days_ahead === 45 && sp.ip_limit_hour === 10 && sp.ip_limit_day === 20, JSON.stringify(sp));
+  await ctx.close();
+}
+{
+  // 設定が読めない（migration 022 の前）：固まらず、案内と再読み込みが出る
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  await mockMail(page, { failSettings: true });
+  await page.getByRole("button", { name: "設定", exact: true }).click();
+  await page.getByRole("button", { name: "通知・予約の制限", exact: true }).click();
+  await page.waitForTimeout(500);
+  check("通知の設定が読めないときは、「読み込めませんでした」と再読み込みが出る（画面は固まらない）", ((await page.locator("main").textContent()) ?? "").includes("通知の設定を読み込めませんでした") && await page.getByRole("button", { name: "再読み込み" }).count() === 1);
+  // メールのリンク（?date=）から開くと、その日の予約表
+  await page.goto(`${url}/admin?date=2026-11-28`, { waitUntil: "networkidle" });
+  await page.locator("[data-timeline]").waitFor();
+  check("メールのリンク（/admin?date=2026-11-28）から開くと、その日（11月28日）の予約表が出る", ((await page.locator("main").textContent()) ?? "").includes("11月28日"));
+  await ctx.close();
+}
+{
+  // 一般の画面：先に取れる日数・接続元の上限に達したとき、理由がそのまま出る
+  const { ctx, page } = await open({ viewport: { width: 1366, height: 900 } });
+  await page.route(/\/rest\/v1\/rpc\/create_reservation/, (r) => r.fulfill({ status: 400, json: { code: "P0001", message: "予約できるのは今日から60日先までです" } }));
+  const p = await pubPoint(page, 1, "14:00");
+  await page.mouse.click(p.x, p.y);
+  await page.waitForTimeout(400);
+  await page.getByRole("dialog").getByPlaceholder("十字 太郎").fill("テスト 花子");
+  await page.getByRole("dialog").getByRole("button", { name: /で予約する/ }).click();
+  await page.waitForTimeout(400);
+  check("先に取れる日数（60日）を超えたときは、その理由が画面に出る（完了画面にはならない）", await page.getByRole("dialog").getByText("予約できるのは今日から60日先までです").count() === 1 && await page.getByRole("dialog").getByText("予約が完了しました").count() === 0);
   await ctx.close();
 }
 

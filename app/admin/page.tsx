@@ -14,6 +14,7 @@ import { PW_CHANGED_KEY } from "@/components/admin/AccountTab";
 import SalesTab from "@/components/admin/SalesTab";
 import DashboardTab from "@/components/admin/DashboardTab";
 import ReportTab from "@/components/admin/ReportTab";
+import { useMailAlert } from "@/lib/notify";
 
 const TABS = [
   { key: "day", label: "予約表" },
@@ -91,6 +92,9 @@ function AdminShell({ email }: { email: string }) {
   }, []);
   // 「チェックの外し忘れ」（延長のあとで読む）
   const { items: attention, reload: reloadAttention } = useLessonAttention(extended);
+  // メールを上限で止めた・送信に失敗した（直近24時間）
+  const mail = useMailAlert();
+  const [settingsSub, setSettingsSub] = useState<"rooms" | "notify">("rooms");
   const reloadRooms = useCallback(async () => {
     const { data } = await fetchAllRooms();
     setRooms(data ?? []);
@@ -130,6 +134,15 @@ function AdminShell({ email }: { email: string }) {
         </nav>
       </header>
       <main className="mx-auto max-w-6xl pb-24 md:px-8">
+        {(mail.throttled > 0 || mail.failed > 0) && (
+          <div className="px-4 pt-3 md:px-0" data-testid="mail-alert">
+            <Notice>
+              {mail.throttled > 0 && <>メール通知を上限で止めました（直近24時間に {mail.throttled}件）。予約は通っています。</>}
+              {mail.failed > 0 && <>メールの送信に失敗したものが {mail.failed}件 あります。</>}
+              <button type="button" className="ml-2 font-semibold underline underline-offset-4" onClick={() => { setSettingsSub("notify"); setTab("settings"); }}>設定の「通知・予約の制限」で確認する</button>
+            </Notice>
+          </div>
+        )}
         {tab === "day" && <DayTab rooms={rooms} staff={email.split("@")[0]} pick={pick} onPickUsed={() => setPick(null)} />}
         {tab === "lessons" && <LessonsTab rooms={rooms} skipped={skipped} attention={attention} onChanged={reloadAttention} />}
         {tab === "sales" && <SalesTab rooms={rooms} />}
@@ -137,7 +150,7 @@ function AdminShell({ email }: { email: string }) {
         {tab === "report" && <ReportTab rooms={rooms} />}
         {tab === "search" && <SearchTab rooms={rooms} onBook={(p) => { setPick(p); setTab("day"); }} />}
         {tab === "list" && <ListTab rooms={rooms} />}
-        {tab === "settings" && <SettingsTab rooms={rooms} reloadRooms={reloadRooms} email={email} />}
+        {tab === "settings" && <SettingsTab key={settingsSub} rooms={rooms} reloadRooms={reloadRooms} email={email} onMailChanged={mail.reload} initialSub={settingsSub} />}
       </main>
     </div>
   );

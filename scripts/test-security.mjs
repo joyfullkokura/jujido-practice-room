@@ -37,6 +37,22 @@ const ranges = async (room = ROOM) =>
       return `${f(r.start_at)}-${f(r.end_at)}`;
     }).sort().join(",");
 
+// 一般の予約の制限（先に取れる日数・接続元の件数）は、2099年の予約を大量に入れるテストのために、テストの間だけ緩める。最後に必ず元に戻す（cleanup）
+let savedLimits = null;
+async function loosenLimits() {
+  const e = process.env;
+  if (!e.TEST_ADMIN_EMAIL) return;
+  const c = createClient(e.NEXT_PUBLIC_SUPABASE_URL, e.NEXT_PUBLIC_SUPABASE_KEY, { auth: { persistSession: false } });
+  const { error: le } = await c.auth.signInWithPassword({ email: e.TEST_ADMIN_EMAIL, password: e.TEST_ADMIN_PASSWORD });
+  if (le) return;
+  const cur = await c.from("shop_settings").select("max_days_ahead, ip_limit_hour, ip_limit_day").eq("id", 1).maybeSingle();
+  if (cur.error || !cur.data) { console.log("⚠ migration 022 が未実行のため、予約の制限はなし"); await c.auth.signOut(); return; }
+  savedLimits = cur.data;
+  const up = await c.from("shop_settings").update({ max_days_ahead: 36500, ip_limit_hour: 100000, ip_limit_day: 100000 }).eq("id", 1);
+  console.log(up.error ? `⚠ 予約の制限を緩められませんでした（${up.error.message}）` : "（テストの間だけ、一般の予約の制限を緩めています。最後に元に戻します）");
+  await c.auth.signOut();
+}
+
 // テストで作ったデータ（名前・理由が __TEST__・2099年）は、最後に必ず消す（途中で失敗しても finally で実行）
 async function cleanup() {
   const e = process.env;
@@ -44,6 +60,14 @@ async function cleanup() {
   const c = createClient(e.NEXT_PUBLIC_SUPABASE_URL, e.NEXT_PUBLIC_SUPABASE_KEY, { auth: { persistSession: false } });
   const { error: le } = await c.auth.signInWithPassword({ email: e.TEST_ADMIN_EMAIL, password: e.TEST_ADMIN_PASSWORD });
   if (le) return console.log(`\n⚠ テストデータを消せませんでした（管理者でログインできない：${le.message}）`);
+  // 予約の制限を元に戻す（緩めたまま残らないように、いちばん先に）
+  if (savedLimits) {
+    const loosened = savedLimits.max_days_ahead >= 3650 || savedLimits.ip_limit_hour >= 1000 || savedLimits.ip_limit_day >= 1000;   // 前回のテストが途中で止まって、緩めたまま残っていた場合は、既定に戻す
+    const want = loosened ? { max_days_ahead: 60, ip_limit_hour: 10, ip_limit_day: 20 } : savedLimits;
+    const rb = await c.from("shop_settings").update(want).eq("id", 1);
+    const chk = (await c.from("shop_settings").select("max_days_ahead, ip_limit_hour, ip_limit_day").eq("id", 1).single()).data;
+    check("一般の予約の制限（先に取れる日数・接続元の件数）を、元の設定に戻した", !rb.error && JSON.stringify(chk) === JSON.stringify(want), JSON.stringify(chk));
+  }
   // Storage の __TEST__/ のファイルは API で消す（SQL で行だけ消すと実体が残るため）
   const lst = await c.storage.from("room-photos").list("__TEST__", { limit: 1000 });
   if (!lst.error && (lst.data ?? []).length) await c.storage.from("room-photos").remove(lst.data.map((x) => `__TEST__/${x.name}`));
@@ -54,7 +78,7 @@ async function cleanup() {
   else if (error) { ng++; console.log(`❌ テストデータの削除に失敗  (${error.code} ${error.message})`); }
   else {
     const d = data?.[0] ?? {};
-    console.log(`\n--- 後片付け：予約 ${d.n_reservations}件・予約不可 ${d.n_closures}件・部屋 ${d.n_rooms}件・楽器 ${d.n_hall_extras}件・会場費の請求 ${d.n_bills ?? 0}件・来店予定 ${d.n_visits ?? 0}件・不在 ${d.n_absences ?? 0}件・写真の行 ${d.n_photos ?? 0}件 を削除`);
+    console.log(`\n--- 後片付け：予約 ${d.n_reservations}件・予約不可 ${d.n_closures}件・部屋 ${d.n_rooms}件・楽器 ${d.n_hall_extras}件・会場費の請求 ${d.n_bills ?? 0}件・来店予定 ${d.n_visits ?? 0}件・不在 ${d.n_absences ?? 0}件・写真の行 ${d.n_photos ?? 0}件・メールの記録 ${d.n_mail ?? 0}件 を削除`);
     const left = (await c.from("reservations").select("id").eq("name", "__TEST__").gte("start_at", "2099-01-01T00:00:00+09:00").limit(1)).data ?? [];
     check("テストで作った予約は残っていない", left.length === 0, `${left.length}件`);
     const leftC = (await c.from("closures").select("id").eq("reason", "__TEST__").limit(1)).data ?? [];
@@ -63,6 +87,8 @@ async function cleanup() {
     if (!leftV.error) check("テストで作った来店予定は残っていない", (leftV.data ?? []).length === 0, `${(leftV.data ?? []).length}件`);
     const leftA = await c.from("absences").select("id").eq("staff_name", "__TEST__").limit(1);
     if (!leftA.error) check("テストで作った不在は残っていない", (leftA.data ?? []).length === 0, `${(leftA.data ?? []).length}件`);
+    const leftM = await c.from("mail_outbox").select("id").eq("payload->>name", "__TEST__").limit(1);
+    if (!leftM.error) check("テストで作ったメールの記録は残っていない", (leftM.data ?? []).length === 0, `${(leftM.data ?? []).length}件`);
     const leftB = await c.from("lesson_bills").select("id").eq("student_name", "__TEST__").limit(1);
     if (!leftB.error) check("テストで作った会場費の請求は残っていない", (leftB.data ?? []).length === 0, `${(leftB.data ?? []).length}件`);
   }
@@ -70,6 +96,7 @@ async function cleanup() {
 }
 
 try {
+await loosenLimits();
 console.log(`--- 予約の流れ（テスト日 ${date}、部屋 ${rooms[0]?.name}）`);
 let r = await book("15:15", "16:45");
 check("15:15〜16:45 を予約できる", !r.error, desc(r));
@@ -1433,6 +1460,117 @@ if (!has004) {
           check("管理者でないユーザーも、予約の連絡先を読めない", denied(r), desc(r));
         }
         await u12.auth.signOut();
+      }
+    }
+
+
+    // ───────── メール通知・予約の制限（migration 022）。名前は __TEST__・2099年だけ。設定は最後に必ず元に戻す ─────────
+    {
+      const probe22 = await a.from("notify_settings").select("enabled, to_email, max_per_hour, function_url").eq("id", 1).maybeSingle();
+      if (probe22.error || !probe22.data) {
+        console.log("\n⚠ migration 022 が未実行のため、メール通知・予約の制限のテストはスキップ");
+      } else {
+        console.log("--- メール通知・予約の制限（migration 022）");
+        const orig = probe22.data;
+        // 権限：一般の人・管理者でない人は、通知の設定も送信の記録も読めず、関数も呼べない
+        r = await sb.from("notify_settings").select("*");
+        check("一般の人は通知の設定を読めない", denied(r), desc(r));
+        r = await sb.from("mail_outbox").select("*");
+        check("一般の人はメールの記録を読めない", denied(r), desc(r));
+        r = await sb.from("booking_attempts").select("*");
+        check("一般の人は接続元の件数の表を読めない", denied(r), desc(r));
+        r = await sb.from("notify_settings").update({ enabled: true }).eq("id", 1).select();
+        check("一般の人は通知の設定を書き換えられない", denied(r), desc(r));
+        for (const [fn, args] of [["mail_outbox_sweep", {}], ["mail_outbox_retry", { p_id: 1 }], ["mail_send_test", {}], ["_enqueue_mail", { p_reservation: 1 }], ["_dispatch_mail", { p_id: 1 }], ["_client_ip", {}]]) {
+          r = await sb.rpc(fn, args);
+          check(`一般の人は ${fn} を呼べない`, !!r.error, desc(r));
+        }
+        const { c: u13 } = await login(env.TEST_USER_EMAIL, env.TEST_USER_PASSWORD);
+        if ((await u13.rpc("is_admin")).data === false) {
+          r = await u13.from("notify_settings").select("*");
+          check("管理者でないユーザーは通知の設定を読めない", denied(r), desc(r));
+          r = await u13.from("mail_outbox").select("*");
+          check("管理者でないユーザーはメールの記録を読めない", denied(r), desc(r));
+          r = await u13.from("notify_settings").update({ enabled: true }).eq("id", 1).select();
+          check("管理者でないユーザーは通知の設定を書き換えられない", denied(r), desc(r));
+          for (const fn of ["mail_outbox_sweep", "mail_send_test"]) { r = await u13.rpc(fn); check(`管理者でないユーザーは ${fn} を呼べない`, !!r.error, desc(r)); }
+          r = await u13.rpc("mail_outbox_retry", { p_id: 1 });
+          check("管理者でないユーザーは mail_outbox_retry を呼べない", !!r.error, desc(r));
+          r = await u13.from("shop_settings").update({ max_days_ahead: 36500 }).eq("id", 1).select();
+          check("管理者でないユーザーは予約の制限（先に取れる日数）を変えられない", denied(r), desc(r));
+        }
+        await u13.auth.signOut();
+        r = await a.from("mail_outbox").select("id").limit(1);
+        check("管理者は、メールの記録を読める", !r.error, desc(r));
+
+        // 先に取れる日数・接続元の上限（テストの間だけ緩めてある。ここで一時的に絞って確かめ、また緩める）
+        const loose = { max_days_ahead: 36500, ip_limit_hour: 100000, ip_limit_day: 100000 };
+        const setLim = (o) => a.from("shop_settings").update(o).eq("id", 1);
+        // 2099年の空いている1日を選ぶ（ROOM に、ほかの予約から30分以上離れた1時間の空きが5つ取れる日）
+        let dm = date, hm5 = [];
+        for (const k of [126, 133, 140, 147, 154, 161, 168, 175]) {
+          dm = new Date(Date.parse(date + "T00:00:00Z") + k * 864e5).toISOString().slice(0, 10);
+          const bs = ((await sb.from("booked_slots").select("start_at, end_at").eq("room_id", ROOM).gte("start_at", at("00:00", dm)).lt("start_at", at("23:59", dm))).data ?? []).map((x) => [Date.parse(x.start_at), Date.parse(x.end_at)]);
+          hm5 = [];
+          for (const h of [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]) {
+            const s0 = Date.parse(at(`${h}:00`, dm)) - 40 * 60e3, e0 = Date.parse(at(`${h}:00`, dm)) + 100 * 60e3;
+            if (!bs.some(([x, y]) => x < e0 && s0 < y) && hm5.length < 5) hm5.push(h);
+          }
+          if (hm5.length >= 5) break;
+        }
+        const H = (i) => [`${hm5[i]}:00`, `${hm5[i] + 1}:00`];
+        const bk = (i, contact = "090-2222-3333") => sb.rpc("create_reservation", { p_room_id: ROOM, p_start_at: at(H(i)[0], dm), p_end_at: at(H(i)[1], dm), p_name: "__TEST__", p_contact: contact });
+        await setLim({ ...loose, max_days_ahead: 60 });
+        r = await bk(0);
+        check("先に取れる日数（60日）を超える予約は、理由つきで断られる", /60日先/.test(r.error?.message ?? ""), desc(r));
+        await setLim(loose);
+        await setLim({ ...loose, ip_limit_hour: 1 });
+        r = await bk(0);
+        check("同じ接続元から1時間に取れる件数を超えると、断られる（この接続元の予約は、これまでのテストで入っている）", /短時間に予約が集中/.test(r.error?.message ?? ""), desc(r));
+        await setLim(loose);
+        await setLim({ ...loose, ip_limit_day: 1 });
+        r = await bk(0);
+        check("1日の件数を超えても、断られる", /本日の予約の上限/.test(r.error?.message ?? ""), desc(r));
+        await setLim(loose);
+        r = await bk(0);
+        const m1 = r.data;
+        check("制限を緩めると、また予約できる", !r.error && typeof m1 === "number", desc(r));
+
+        // メール通知の記録：一般の予約には1行できる。連絡先・管理画面のリンクも入る
+        const ob = async (rid) => (await a.from("mail_outbox").select("status, subject, payload, error, reservation_id").eq("reservation_id", rid)).data ?? [];
+        const rows = await ob(m1);
+        check("一般の予約が入ると、メールの記録が1行できる（通知がオフなら「送らず」、テスト用の名前なら「テスト用」。送信待ちにはならない）",
+          rows.length === 1 && ["disabled", "test"].includes(rows[0].status), JSON.stringify(rows[0] ?? {}).slice(0, 160));
+        const pl = rows[0]?.payload ?? {};
+        check("記録には 日付・時間・部屋・人数・名前・連絡先・管理画面のリンクが入る",
+          pl.date === dm && pl.start === H(0)[0].padStart(5, "0") && pl.end === H(0)[1].padStart(5, "0") && !!pl.room && pl.people === 1 && pl.name === "__TEST__" && pl.contact === "090-2222-3333" && String(pl.admin_url).endsWith(`?date=${dm}`), JSON.stringify(pl).slice(0, 200));
+        check("件名に 日付・時間・部屋・名前が入る", (rows[0]?.subject ?? "").includes(`${dm.slice(5, 7)}/${dm.slice(8, 10)}`) && (rows[0]?.subject ?? "").includes("__TEST__様"), rows[0]?.subject);
+        // 管理者が入れた予約には、記録を作らない
+        r = await a.from("reservations").insert({ room_id: ROOM, start_at: at(H(1)[0], dm), end_at: at(H(1)[1], dm), name: "__TEST__", category: "rental" }).select("id");
+        check("管理者が入れた予約には、メールの記録はできない", !r.error && (await ob(r.data?.[0]?.id)).length === 0, desc(r));
+
+        // 1時間のメールの上限：オンにして上限を1通にすると、2通目は「上限で停止」になる（予約は成功する）
+        r = await a.from("notify_settings").update({ enabled: true, max_per_hour: 1 }).eq("id", 1);
+        check("管理者は通知の設定を変えられる", !r.error, desc(r));
+        const b2 = await bk(2), b3 = await bk(3);
+        const o2 = await ob(b2.data), o3 = await ob(b3.data);
+        check("上限（1時間1通）を超えた分は「上限で停止」になり、理由が残る。予約そのものは成功する",
+          !b2.error && !b3.error && o3[0]?.status === "throttled" && /上限/.test(o3[0]?.error ?? "") && ["test", "throttled"].includes(o2[0]?.status), JSON.stringify([o2[0]?.status, o3[0]?.status, o3[0]?.error]));
+        check("名前が __TEST__ の予約は、通知がオンでも送られない（送信待ち・送信中・送信済みにならない）", [...o2, ...o3].every((x) => !["pending", "sending", "sent"].includes(x.status)));
+        await a.from("notify_settings").update({ enabled: orig.enabled, max_per_hour: orig.max_per_hour }).eq("id", 1);
+        const back = (await a.from("notify_settings").select("enabled, max_per_hour").eq("id", 1).single()).data;
+        check("通知の設定は、テストの前の状態に戻した", back?.enabled === orig.enabled && back?.max_per_hour === orig.max_per_hour, JSON.stringify(back));
+        // 送り先がないまま「再送」しても、予約・画面は壊れず、理由が残る
+        const failRow = (await a.from("mail_outbox").select("id").eq("reservation_id", b3.data).single()).data?.id;
+        if (!orig.function_url) {
+          r = await a.rpc("mail_outbox_retry", { p_id: failRow });
+          const after = (await a.from("mail_outbox").select("status, error").eq("id", failRow).single()).data;
+          check("送り先（URL）が未設定のまま再送しても、落ちずに「失敗」と理由（設定がない）が残る", !r.error && after?.status === "failed" && /設定/.test(after?.error ?? ""), JSON.stringify(after));
+          r = await a.rpc("mail_outbox_sweep");
+          check("状態を更新（mail_outbox_sweep）は管理者なら呼べて、エラーにならない", !r.error, desc(r));
+        } else {
+          console.log("⚠ 送り先（Edge Function の URL）が設定済みのため、再送のテストはスキップ（本物のメールが送られないように）");
+        }
       }
     }
 

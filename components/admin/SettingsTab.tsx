@@ -8,6 +8,7 @@ import ClosuresTab from "@/components/admin/ClosuresTab";
 import PricesTab from "@/components/admin/PricesTab";
 import HistoryTab from "@/components/admin/HistoryTab";
 import AccountTab from "@/components/admin/AccountTab";
+import NotifyTab from "@/components/admin/NotifyTab";
 import PhotoManager from "@/components/admin/PhotoManager";
 import TeachersTab from "@/components/admin/TeachersTab";
 import LessonSettingsTab from "@/components/admin/LessonSettings";
@@ -19,6 +20,7 @@ const SUBS = [
   { key: "closures", label: "臨時休業・予約不可" },
   { key: "prices", label: "料金・楽器" },
   { key: "guide", label: "行き方の写真" },
+  { key: "notify", label: "通知・予約の制限" },
   { key: "teachers", label: "講師" },
   { key: "lessons", label: "定期レッスン" },
   { key: "history", label: "変更履歴" },
@@ -27,8 +29,8 @@ const SUBS = [
 type Sub = (typeof SUBS)[number]["key"];
 
 /** 各種設定（試作の「各種設定」に対応） */
-export default function SettingsTab({ rooms, reloadRooms, email }: { rooms: RoomRow[]; reloadRooms: () => Promise<void>; email: string }) {
-  const [sub, setSub] = useState<Sub>("rooms");
+export default function SettingsTab({ rooms, reloadRooms, email, onMailChanged, initialSub }: { rooms: RoomRow[]; reloadRooms: () => Promise<void>; email: string; onMailChanged?: () => void; initialSub?: Sub }) {
+  const [sub, setSub] = useState<Sub>(initialSub ?? "rooms");
   return (
     <div className="md:grid md:grid-cols-[11rem_1fr] md:gap-8">
       <nav aria-label="設定の項目" className="flex overflow-x-auto border-b border-neutral-200 px-2 [scrollbar-width:none] md:flex-col md:border-r md:border-b-0 md:px-0 md:py-4">
@@ -51,6 +53,7 @@ export default function SettingsTab({ rooms, reloadRooms, email }: { rooms: Room
             <PhotoManager target={{ kind: "guide" }} title="行き方の写真" hint="一般の予約画面の「入口から2階までの行き方を見る」に、この順番で出ます。説明文に「1. 入口を入って右の階段へ」のように順番を書くと分かりやすくなります。" />
           </div>
         )}
+        {sub === "notify" && <NotifyTab onChanged={onMailChanged} />}
         {sub === "teachers" && <TeachersTab />}
         {sub === "lessons" && <LessonSettingsTab />}
         {sub === "account" && <AccountTab email={email} />}

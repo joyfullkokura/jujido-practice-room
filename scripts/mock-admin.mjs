@@ -65,7 +65,7 @@ const series = (b) => {
   }
   return out;
 };
-export const SHOP = { analysis_open: "09:00:00", analysis_close: "21:00:00", lesson_buffer_min: 30, parking_limit: 9, parking_notice_threshold: 4, lesson_warn_from_day: 20 };
+export const SHOP = { analysis_open: "09:00:00", analysis_close: "21:00:00", lesson_buffer_min: 30, parking_limit: 9, parking_notice_threshold: 4, lesson_warn_from_day: 20, max_days_ahead: 60, ip_limit_hour: 10, ip_limit_day: 20 };
 
 // 講師マスタ・定期レッスン（migration 012）
 export const TEACHERS = [
@@ -175,7 +175,8 @@ export async function openAdmin(page, url, { rooms = ROOMS, reservations = RESER
   await page.route(/\/rest\/v1\/rpc\/(move|unmove)_lesson_session/, (r) => r.fulfill({ status: 204, body: "" }));
   await page.route(/\/rest\/v1\/closures/, (r) => r.fulfill({ json: closures }));
   await page.route(/\/rest\/v1\/business_hours/, (r) => r.fulfill({ json: hours }));
-  await mockPhotos(page);   // 既定は写真なし（テストで必要なときは、あとから mockPhotos で上書きする）
+  await mockPhotos(page);   // 既定は写真なし
+  await mockMail(page);     // 既定はメールの記録なし（知らせは出ない）（テストで必要なときは、あとから mockPhotos で上書きする）
   await page.goto(`${url}/admin`, { waitUntil: "networkidle" });
   await page.getByLabel("メールアドレス").fill("admin@example.com");
   await page.getByLabel("パスワード").fill("x");
@@ -213,6 +214,31 @@ export async function mockPhotos(page, rows = [], { failList = false, failUpload
     }
     if (m === "DELETE") { const b = r.request().postDataJSON(); state.removed.push(...(b?.prefixes ?? [])); return r.fulfill({ json: [] }); }
     return r.fallback();
+  });
+  return state;
+}
+
+// ───────── メール通知（notify_settings・mail_outbox と関連の関数の偽物） ─────────
+export const NOTIFY = { enabled: false, to_email: null, from_email: "十字堂 予約通知 <onboarding@resend.dev>", subject_prefix: "[テスト]", max_per_hour: 20, function_url: null, admin_url: "https://jujido-practice-room.vercel.app/admin" };
+export const OB = (id, status, o = {}) => ({ id, created_at: `2026-11-27T0${id % 9}:10:00+09:00`, status, error: null, attempts: 0, subject: "[テスト] 予約が入りました",
+  payload: { name: "山田 花子", date: "2026-11-28", start: "14:00", end: "15:00", room: "2階 練習室A" }, ...o });
+/** 通知の設定と記録を偽物にする。state.patches＝設定の保存内容、state.rpc＝呼んだ関数 */
+export async function mockMail(page, { settings = NOTIFY, rows = [], failSettings = false } = {}) {
+  const state = { settings: { ...settings }, rows, patches: [], rpc: [] };
+  await page.route(/\/rest\/v1\/notify_settings/, (r) => {
+    if (failSettings) return r.fulfill({ status: 404, json: { code: "42P01", message: "relation does not exist" } });
+    if (r.request().method() === "GET") return r.fulfill({ json: state.settings });
+    state.patches.push(r.request().postDataJSON()); Object.assign(state.settings, r.request().postDataJSON()); return r.fulfill({ status: 204, body: "" });
+  });
+  await page.route(/\/rest\/v1\/mail_outbox/, (r) => {
+    const u = r.request().url();
+    const m = /status=in\.\(([^)]*)\)/.exec(decodeURIComponent(u));
+    const want = m ? m[1].split(",") : null;
+    return r.fulfill({ json: state.rows.filter((x) => !want || want.includes(x.status)) });
+  });
+  await page.route(/\/rest\/v1\/rpc\/mail_(send_test|outbox_sweep|outbox_retry)/, (r) => {
+    state.rpc.push({ name: /rpc\/(\w+)/.exec(r.request().url())[1], body: r.request().postDataJSON() });
+    return r.fulfill({ json: 99 });
   });
   return state;
 }
