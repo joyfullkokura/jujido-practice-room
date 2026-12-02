@@ -6,6 +6,7 @@ import { CATEGORIES, CATEGORY_KEYS, isActive } from "@/lib/booking";
 import { useShopCalendar } from "@/lib/useShopCalendar";
 import { DEFAULT_LESSON_SETTINGS, describe, explain, fetchLessonSettings, fetchReservations, fetchTeachers, fetchWindow, type LessonSettings, type ReservationRow, type RoomRow } from "@/lib/admin";
 import { RoomInfoSheet } from "@/components/PhotoViewer";
+import DateBar, { stripOf } from "@/components/DateBar";
 import { countsParking, fetchShopDay, parkingRuns, visitGroups, type AbsenceRow, type VisitRow } from "@/lib/shopRow";
 import { AbsenceSheet, ROW_H, ShopRowContent, VisitSheet } from "@/components/admin/ShopRow";
 import Timeline, { type TLRow } from "@/components/Timeline";
@@ -94,32 +95,39 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
     setReloadKey((k) => k + 1);
   };
 
+  // 日付の帯に出す、7日分の予約の件数（キャンセルなどを除く）
+  const stripDays = stripOf(date, now.date);
+  const stripKey = `${stripDays[0]}~${stripDays[6]}`;
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  useEffect(() => {
+    let live = true;
+    fetchReservations(stripDays[0], stripDays[6]).then(({ data, error }) => {
+      if (!live || error) return;
+      const m: Record<string, number> = {};
+      for (const r of (data ?? []).filter(isActive)) { const d = describe(r).date; m[d] = (m[d] ?? 0) + 1; }
+      setCounts(m);
+    }, () => {});
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stripKey, reloadKey]);
+
   const open = (p: { room_id: number; start: number; end: number }) => setEditing(newDraft({ date, staff, ...p }));
   const hours = hoursOf(date);
 
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-2 px-4 py-3 md:px-0">
-        <input type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} aria-label="日付"
-          className={`${inputCls} max-w-44 tabular-nums`} />
-        <Button onClick={() => setDate(nowJST().date)}>今日</Button>
-        <div className="flex">
-          <Button className="rounded-r-none px-3" aria-label="前の日" onClick={() => setDate((d) => addDays(d, -1))}>‹</Button>
-          <Button className="-ml-px rounded-l-none px-3" aria-label="次の日" onClick={() => setDate((d) => addDays(d, 1))}>›</Button>
-        </div>
-        <Button variant="primary" onClick={() => open({ room_id: rooms[0]?.id ?? 0, start: hours?.open ?? 600, end: (hours?.open ?? 600) + 60 })} disabled={!rooms.length || failed}>
+      <DateBar date={date} today={now.date} onChange={setDate} closedOf={(d) => hoursOf(d) === null} counts={counts}>
+        <Button variant="primary" className="h-11" onClick={() => open({ room_id: rooms[0]?.id ?? 0, start: hours?.open ?? 600, end: (hours?.open ?? 600) + 60 })} disabled={!rooms.length || failed}>
           新規予約
         </Button>
         {shop && (
           <>
-            <Button disabled={failed} onClick={() => setVisitUi({ min: now.date === date ? Math.ceil(now.min / 15) * 15 : 15 * 60, items: [] })}>来店予定を追加</Button>
-            <Button disabled={failed} onClick={() => setAbsenceUi({ start: 13 * 60, end: 15 * 60 })}>不在を追加</Button>
+            <Button className="h-11" disabled={failed} onClick={() => setVisitUi({ min: now.date === date ? Math.ceil(now.min / 15) * 15 : 15 * 60, items: [] })}>来店予定を追加</Button>
+            <Button className="h-11" disabled={failed} onClick={() => setAbsenceUi({ start: 13 * 60, end: 15 * 60 })}>不在を追加</Button>
           </>
         )}
-        <span className="ml-auto text-sm font-semibold tabular-nums">
-          {fmtDate(date)}{!hours && <span className="ml-2 text-red-700">定休日</span>}　{active.length}件
-        </span>
-      </div>
+        <span className="ml-auto text-sm font-semibold tabular-nums">{active.length}件</span>
+      </DateBar>
 
       <ul className="flex flex-wrap gap-x-4 gap-y-1 px-4 pb-3 text-xs text-neutral-600 md:px-0" aria-label="区分の色">
         {CATEGORY_KEYS.map((k) => (

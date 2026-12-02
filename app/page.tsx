@@ -6,6 +6,7 @@ import { type Booking, type Room, type Selection } from "@/lib/types";
 import { busyList, dragRange, settleRange, tapRange, type Busy } from "@/lib/slots";
 import { useShopCalendar } from "@/lib/useShopCalendar";
 import Timeline, { type PickRules, type TLRow } from "@/components/Timeline";
+import DateBar from "@/components/DateBar";
 import BookingSheet from "@/components/BookingSheet";
 import { PARKING_BUSY_MSG, PARKING_LINE_MSG, bufferSpans, parkingBusySpans, type LessonInfoRow } from "@/lib/publicLesson";
 import { fmtMin } from "@/lib/types";
@@ -131,21 +132,7 @@ export default function Home() {
       </header>
 
       <main className="mx-auto max-w-6xl pb-24 md:px-8">
-        <div className="flex flex-wrap items-center gap-2 px-4 py-3 md:px-0">
-          <input type="date" aria-label="日付" value={date} min={now.date} onChange={(e) => e.target.value && go(e.target.value)}
-            className="h-11 max-w-44 rounded-sm border border-neutral-300 bg-white px-3 text-base tabular-nums outline-none focus:border-accent focus:ring-1 focus:ring-accent" />
-          <button type="button" onClick={() => go(now.date)}
-            className="h-11 rounded-sm border border-neutral-300 px-4 text-sm font-semibold text-neutral-800 active:bg-neutral-100">今日</button>
-          <div className="flex">
-            <NavButton label="前の日" dir="prev" disabled={date <= now.date} onClick={() => go(addDays(date, -1))} />
-            <NavButton label="次の日" dir="next" onClick={() => go(addDays(date, 1))} />
-          </div>
-          <p className="ml-auto text-base font-bold tabular-nums" aria-live="polite">
-            {yearNum(date) !== yearNum(now.date) && `${yearNum(date)}年`}{fmtDate(date)}
-            {date === now.date && <span className="ml-1.5 text-xs font-normal text-neutral-500">今日</span>}
-            {!hours && <span className="ml-2 text-sm text-red-700">定休日</span>}
-          </p>
-        </div>
+        <DateBar date={date} today={now.date} min={now.date} onChange={go} closedOf={(d) => hoursOf(d) === null} />
         {hasGuide && (
           <p className="px-4 pb-2 md:px-0"><button type="button" onClick={() => setGuideOpen(true)} data-testid="guide-link"
             className="text-sm font-semibold text-accent underline underline-offset-4">入口から2階までの行き方を見る</button></p>

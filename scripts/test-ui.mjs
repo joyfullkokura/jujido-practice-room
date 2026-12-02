@@ -1652,6 +1652,86 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   await ctx.close();
 }
 
+
+// ───────── 日付の見え方（案1）：大きな日付・7日分の帯・キーボード ─────────
+{
+  const { ctx, page } = await open({ ...devices["iPhone 13"], defaultBrowserType: undefined }, "/", NOW, LESSON_INFO, (pg) =>
+    pg.route(/\/rest\/v1\/business_hours/, (r) => r.fulfill({ json: [{ weekday: 0, open_time: "10:00:00", close_time: "21:00:00", is_closed: true }] })));
+  console.log("--- 一般の画面（スマホ）：日付の表示");
+  const label = () => page.getByTestId("date-label").textContent();
+  const strip = page.getByRole("group", { name: "7日分の帯" });
+  check("日付が大きく出る：「11月27日(金)」と「今日」の印", (await label())?.trim() === "11月27日(金)" && ((await page.getByTestId("date-bar").textContent()) ?? "").includes("今日")
+    && await page.getByTestId("date-label").evaluate((el) => parseFloat(getComputedStyle(el).fontSize)) >= 22);
+  const days = await strip.locator("button").evaluateAll((els) => els.map((e) => ({ d: e.getAttribute("data-date"), p: e.getAttribute("aria-pressed"), t: e.textContent })));
+  check("今日から7日分の帯（11/27〜12/3）で、今日が強調（選択中）", days.length === 7 && days[0].d === "2026-11-27" && days[6].d === "2026-12-03" && days[0].p === "true" && days.slice(1).every((x) => x.p === "false"), JSON.stringify(days.map((x) => x.d + x.p)));
+  check("定休日（日曜 11/29）には「休」の印が出る", ((await strip.locator('[data-date="2026-11-29"]').textContent()) ?? "").includes("休") && !((await strip.locator('[data-date="2026-11-28"]').textContent()) ?? "").includes("休"));
+  check("画面全体が横にはみ出さない（7日分の帯がスマホの幅に収まる）", !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)));
+  check("スマホ（マウスのない環境）では、キーボードの案内は出ない", !(await page.getByText("← → キーで前の日").isVisible()));
+  await strip.locator('[data-date="2026-11-29"]').click();
+  await page.waitForTimeout(300);
+  check("帯の日付を押すと、その日（11月29日(日)・定休日）に移る", (await label())?.trim() === "11月29日(日)" && ((await page.getByTestId("date-bar").textContent()) ?? "").includes("定休日")
+    && (await strip.locator('[data-date="2026-11-29"]').getAttribute("aria-pressed")) === "true");
+  await page.getByRole("button", { name: "今日", exact: true }).click();
+  await page.waitForTimeout(200);
+  check("今日に戻ると、前の日は押せない（過去は選べない）", (await label())?.trim() === "11月27日(金)" && await page.getByRole("button", { name: "前の日" }).isDisabled());
+  for (let i = 0; i < 7; i++) await page.getByRole("button", { name: "次の日" }).click();
+  await page.waitForTimeout(300);
+  const d2 = await strip.locator("button").evaluateAll((els) => els.map((e) => e.getAttribute("data-date")));
+  check("1週間より先（12/4）へ進むと、帯がずれて、選んだ日が真ん中に来る（12/1〜12/7）", (await label())?.trim() === "12月4日(金)" && d2[0] === "2026-12-01" && d2[3] === "2026-12-04" && (await strip.locator('[data-date="2026-12-04"]').getAttribute("aria-pressed")) === "true", d2.join(","));
+  await ctx.close();
+}
+{
+  const { ctx, page } = await open({ viewport: { width: 1366, height: 900 } });
+  console.log("--- 一般の画面（PC）：キーボードで日を移動");
+  const label = async () => ((await page.getByTestId("date-label").textContent()) ?? "").trim();
+  check("PC では「← → キーで前の日・次の日、T で今日」の案内が出る", await page.getByText("← → キーで前の日").isVisible());
+  await page.keyboard.press("ArrowRight");
+  check("→ キーで次の日（11月28日(土)）", (await label()) === "11月28日(土)");
+  await page.keyboard.press("ArrowLeft");
+  check("← キーで前の日（11月27日(金)）", (await label()) === "11月27日(金)");
+  await page.keyboard.press("ArrowLeft");
+  check("今日より前には戻れない（← を押しても 11月27日 のまま）", (await label()) === "11月27日(金)");
+  await page.keyboard.press("ArrowRight"); await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("t");
+  check("T キーで今日に戻る", (await label()) === "11月27日(金)");
+  await page.getByLabel("日付").focus();
+  await page.keyboard.press("ArrowRight");
+  check("日付の入力欄を選んでいるときは、矢印キーで日を移さない（入力欄の操作を邪魔しない）", (await label()) === "11月27日(金)");
+  await page.getByLabel("日付").blur();
+  const p = await pubPoint(page, 1, "14:00");
+  await page.mouse.click(p.x, p.y);
+  await page.waitForTimeout(400);
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(200);
+  check("予約フォームが開いているときも、矢印キーでは日を移さない", (await label()) === "11月27日(金)");
+  await ctx.close();
+}
+{
+  // 管理画面：過去の日も開ける。帯の日付に予約の件数が出る
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  console.log("--- 管理画面：日付の表示");
+  const strip = page.getByRole("group", { name: "7日分の帯" });
+  const label = async () => ((await page.getByTestId("date-label").textContent()) ?? "").trim();
+  await page.waitForTimeout(400);
+  check("日付が大きく出て、帯の今日の下に予約の件数（7件）が出る。ほかの日は件数なし", (await label()) === "11月27日(金)" && ((await strip.locator('[data-date="2026-11-27"]').textContent()) ?? "").includes("7件") && !((await strip.locator('[data-date="2026-11-28"]').textContent()) ?? "").includes("件"),
+    (await strip.locator('[data-date="2026-11-27"]').textContent()) ?? "");
+  check("上の件数（「7件」）と、帯の件数が同じ", ((await page.locator("main").textContent()) ?? "").includes("7件"));
+  await page.getByRole("button", { name: "前の日" }).click();
+  await page.waitForTimeout(400);
+  const d = await strip.locator("button").evaluateAll((els) => els.map((e) => e.getAttribute("data-date")));
+  check("管理画面は過去の日も開ける（11/26）。帯は11/26が真ん中になる（11/23〜11/29）", (await label()) === "11月26日(木)" && d[0] === "2026-11-23" && d[3] === "2026-11-26" && !(await page.getByRole("button", { name: "前の日" }).isDisabled()), d.join(","));
+  await page.keyboard.press("t");
+  await page.waitForTimeout(300);
+  check("T キーで今日に戻る（管理画面）", (await label()) === "11月27日(金)");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(300);
+  check("→ キーで次の日（11月28日(土)）。帯の選択も移る", (await label()) === "11月28日(土)" && (await strip.locator('[data-date="2026-11-28"]').getAttribute("aria-pressed")) === "true");
+  await ctx.close();
+}
+
 await browser.close();
 console.log(`\n結果: ${ok} 件OK / ${ng} 件NG`);
 process.exit(ng ? 1 : 0);
