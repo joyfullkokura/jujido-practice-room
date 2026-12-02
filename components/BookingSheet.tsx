@@ -1,6 +1,7 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import { clearRemembered, loadRemembered, saveRemembered } from "@/lib/remember";
 import { fmtDate, toISO } from "@/lib/date";
 import { fmtLen, fmtMin, type Room, type Selection } from "@/lib/types";
 import { STEP, endOptions, maxEnd, moveStart, startOptions, type Busy } from "@/lib/slots";
@@ -28,11 +29,15 @@ const labelCls = "mb-1.5 block text-sm font-semibold text-neutral-700";
 const PRESETS = [30, 60, 90, 120, 180];
 
 export default function BookingSheet({ selection, busy, range, room, source, onChange, onClose, onBooked, parkingBusy = null, onGuide }: Props) {
-  const [name, setName] = useState("");
+  // この端末に覚えた名前・連絡先・人数を最初から入れる（サーバーには送らない。使えない環境では空のまま）
+  const saved = useRef(loadRemembered());
+  const [name, setName] = useState(saved.current?.name ?? "");
+  const [contact, setContact] = useState(saved.current?.contact ?? "");
+  const [remember, setRemember] = useState(true);
   const [school, setSchool] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
-  const [people, setPeople] = useState(1);
+  const [people, setPeople] = useState(saved.current?.people ?? 1);
   const maxPeople = room.capacity ?? 10;
   const [done, setDone] = useState<{ sel: Selection; room: Room; price: number | null; people: number } | null>(null);
   const [price, setPrice] = useState<number | null>(null);
@@ -72,10 +77,12 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
     const { error } = await supabase.rpc("create_reservation", {
       p_room_id: selection.roomId,
       p_start_at: toISO(selection.date, start), p_end_at: toISO(selection.date, end),
-      p_name: name, p_school: school, p_source: source, p_people: people,
+      p_name: name, p_school: school, p_source: source, p_people: people, p_contact: contact.trim() || null,
     });
     setSending(false);
     if (!error) {
+      // 「この端末に覚える」にチェックがあれば保存、なければ消す（どちらも、この端末の中だけ）
+      if (remember) saveRemembered({ name: name.trim(), contact: contact.trim(), people }); else clearRemembered();
       // 完了画面の料金は、予約した内容で取り直す（人数・時間を変えた直後でも古い金額を出さない）
       const q = await supabase.rpc("public_quote", {
         p_room_id: selection.roomId, p_start_at: toISO(selection.date, start), p_end_at: toISO(selection.date, end), p_people: people });
@@ -84,7 +91,7 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
       return;
     }
     if (error.code === "23P01" || error.code === "23505") setError("選んだ時間に、ちょうど別の予約が入りました。別の時間を選んでください。");
-    else if (error.code === "23514") setError("名前と学校名は50文字以内で入力してください。");
+    else if (error.code === "23514") setError("名前と学校名は50文字以内、連絡先は100文字以内で入力してください。");
     else if (error.code === "P0001") setError(error.message);
     else setError("予約できませんでした。通信状況を確認して、もう一度お試しください。");
   }
@@ -163,6 +170,17 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
             <input value={name} onChange={(e) => setName(e.target.value)} maxLength={50} autoComplete="name"
               className={input} placeholder="十字 太郎" />
           </label>
+          <label className="mt-4 block">
+            <span className={labelCls}>連絡先（電話番号か LINE の名前）<span className="ml-1 text-xs font-normal text-neutral-500">任意</span></span>
+            <input value={contact} onChange={(e) => setContact(e.target.value)} maxLength={100} autoComplete="tel" inputMode="text"
+              className={input} placeholder="090-1234-5678 または LINE の名前" aria-describedby="contact-hint" />
+            <span id="contact-hint" className="mt-1 block text-xs text-neutral-500">取り消しなどのご連絡に使います（任意）。お店の人だけが見られます。</span>
+          </label>
+          <div className="mt-3 flex items-start gap-2 text-sm text-neutral-700">
+            <input id="remember" type="checkbox" checked={remember} className="mt-0.5 size-5 shrink-0 accent-[#2f55c4]" data-testid="remember"
+              onChange={(e) => { setRemember(e.target.checked); if (!e.target.checked) clearRemembered(); }} />
+            <div><label htmlFor="remember">この端末に覚える</label><p className="text-xs text-neutral-500">名前・連絡先・人数だけ。この端末の中にだけ保存し、次から入力を省けます（外すと消えます）</p></div>
+          </div>
           <label className="mt-4 block">
             <span className={labelCls}>学校名</span>
             <input value={school} onChange={(e) => setSchool(e.target.value)} maxLength={50}

@@ -284,7 +284,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
             </Field>
           ))}
           <Field label="連絡先（任意・管理者のみ閲覧）" className="col-span-2">
-            <input value={d.contact} maxLength={60} inputMode="tel" onChange={(e) => set({ contact: e.target.value })} className={inputCls} />
+            <input value={d.contact} maxLength={100} inputMode="text" onChange={(e) => set({ contact: e.target.value })} className={inputCls} />
           </Field>
           <Field label="割引（円・税抜）">
             <input type="number" min={0} inputMode="numeric" value={d.discount} onChange={(e) => set({ discount: Number(e.target.value) })} className={`${inputCls} tabular-nums`} />

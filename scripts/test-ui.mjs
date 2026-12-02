@@ -160,8 +160,8 @@ async function pubPoint(page, room, time, open = PUB_OPEN) {
   s = await sheetTimes(page);
   check("＋ で開始 16:45、終了は 17:15 のまま（30分）", s.start === "16:45" && s.end === "17:15", `${s.start}〜${s.end}`);
   check("さらに ＋ は押せない（30分取れない）", await page.getByRole("button", { name: "開始を15分遅く" }).isDisabled());
-  check("フォームに区分・料金の選択はない（名前・学校名・人数・時間だけ）",
-    await page.getByRole("dialog").locator("input").count() === 2 && await page.getByRole("dialog").getByText("区分").count() === 0);
+  check("フォームに区分・料金の選択はない（名前・連絡先・学校名・覚えるチェックだけ。人数・時間は選択）",
+    await page.getByRole("dialog").locator("input").count() === 4 && await page.getByRole("dialog").getByText("区分").count() === 0);
   await closeSheet(page);
 
   p = await pubPoint(page, 1, "20:15");
@@ -1482,6 +1482,88 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   await page.waitForTimeout(500);
   const name = await page.getByTestId("done-bird").evaluate((el) => getComputedStyle(el).animationName);
   check("「動きを減らす」設定のときは、鳥のアニメーションは止まる（鳥は静止して表示される）", name === "none" && await page.getByRole("dialog").getByText("予約が完了しました").count() === 1, name);
+  await ctx.close();
+}
+
+
+// ───────── 連絡先（任意）とこの端末に覚える ─────────
+{
+  const { ctx, page } = await open({ viewport: { width: 1366, height: 900 } });
+  console.log("--- 一般の画面：連絡先・この端末に覚える");
+  const posts = [];
+  page.on("request", (r) => { if (r.method() !== "GET") posts.push({ url: r.url(), body: r.postData() ?? "" }); });
+  const dlg = page.getByRole("dialog");
+  const openForm = async (time) => { const p = await pubPoint(page, 1, time); await page.mouse.click(p.x, p.y); await page.waitForTimeout(400); };
+  await openForm("14:00");
+  const ci = dlg.getByLabel(/連絡先/);
+  check("予約フォームに「連絡先（電話番号か LINE の名前）」の欄があり、任意。使う目的（取り消しなどのご連絡）と、お店の人だけが見られることが書いてある",
+    await ci.count() === 1 && ((await dlg.textContent()) ?? "").includes("取り消しなどのご連絡に使います（任意）") && ((await dlg.textContent()) ?? "").includes("お店の人だけが見られます") && (await ci.getAttribute("maxlength")) === "100");
+  check("ブラウザの自動入力が効くように、名前は autocomplete=name、連絡先は autocomplete=tel", (await dlg.getByPlaceholder("十字 太郎").getAttribute("autocomplete")) === "name" && (await ci.getAttribute("autocomplete")) === "tel");
+  const rm = dlg.getByTestId("remember");
+  check("「この端末に覚える」のチェックがある（初期はオン）", await rm.isChecked());
+  // 連絡先なしでも予約できる
+  let req = page.waitForRequest((r) => /rpc\/create_reservation/.test(r.url()));
+  await dlg.getByPlaceholder("十字 太郎").fill("連絡 なし");
+  await dlg.getByRole("button", { name: /で予約する/ }).click();
+  let b = (await req).postDataJSON();
+  check("連絡先が空でも予約できる（p_contact は null）", b.p_name === "連絡 なし" && b.p_contact === null, JSON.stringify(b));
+  await page.waitForTimeout(400);
+  await closeSheet(page);
+  // 連絡先つき + 人数
+  await openForm("16:00");
+  check("前の予約で覚えた名前が、最初から入っている（連絡先は空を覚えた）", await dlg.getByPlaceholder("十字 太郎").inputValue() === "連絡 なし" && await dlg.getByLabel(/連絡先/).inputValue() === "");
+  await dlg.getByPlaceholder("十字 太郎").fill("山田 花子");
+  await dlg.getByLabel(/連絡先/).fill("090-1234-5678");
+  await dlg.getByLabel("人数").selectOption("3");
+  req = page.waitForRequest((r) => /rpc\/create_reservation/.test(r.url()));
+  await dlg.getByRole("button", { name: /で予約する/ }).click();
+  b = (await req).postDataJSON();
+  check("連絡先を入れると、p_contact で送られる（前後の空白は除く）", b.p_contact === "090-1234-5678" && b.p_name === "山田 花子" && b.p_people === 3, JSON.stringify(b));
+  await page.waitForTimeout(400);
+  const stored = await page.evaluate(() => localStorage.getItem("jujido.booking.v1"));
+  check("名前・連絡先・人数は、この端末（localStorage）に覚える", !!stored && JSON.parse(stored).name === "山田 花子" && JSON.parse(stored).contact === "090-1234-5678" && JSON.parse(stored).people === 3, stored ?? "なし");
+  await closeSheet(page);
+  await openForm("19:00");
+  check("次に開いたとき、名前・連絡先・人数が最初から入っている", await dlg.getByPlaceholder("十字 太郎").inputValue() === "山田 花子" && await dlg.getByLabel(/連絡先/).inputValue() === "090-1234-5678" && await dlg.getByLabel("人数").inputValue() === "3");
+  check("覚えた内容は、予約を送るとき以外はサーバーに送っていない（create_reservation 以外の通信に連絡先は含まれない）",
+    posts.filter((x) => !/rpc\/create_reservation/.test(x.url)).every((x) => !x.body.includes("090-1234-5678") && !x.url.includes("090-1234-5678")), posts.map((x) => x.url.split("/").pop()).join(","));
+  // チェックを外すと、保存済みのものを消す
+  await rm.uncheck();
+  check("「この端末に覚える」を外すと、保存済みの内容がすぐ消える", (await page.evaluate(() => localStorage.getItem("jujido.booking.v1"))) === null);
+  req = page.waitForRequest((r) => /rpc\/create_reservation/.test(r.url()));
+  await dlg.getByRole("button", { name: /で予約する/ }).click();
+  await req; await page.waitForTimeout(400);
+  check("チェックを外したまま予約すると、覚えない（保存されない）", (await page.evaluate(() => localStorage.getItem("jujido.booking.v1"))) === null);
+  await ctx.close();
+}
+{
+  // localStorage が使えない環境でも、エラーにならず、予約できる
+  const { ctx, page } = await open({ viewport: { width: 1366, height: 900 } }, "/", NOW, LESSON_INFO, (pg) => {
+    pg.addInitScript(() => { Object.defineProperty(window, "localStorage", { get() { throw new DOMException("denied", "SecurityError"); } }); });
+  });
+  const errs = [];
+  page.on("pageerror", (e) => errs.push(e.message));
+  const p = await pubPoint(page, 1, "14:00");
+  await page.mouse.click(p.x, p.y);
+  await page.waitForTimeout(400);
+  const dlg = page.getByRole("dialog");
+  await dlg.getByPlaceholder("十字 太郎").fill("保存 できない");
+  const req = page.waitForRequest((r) => /rpc\/create_reservation/.test(r.url()));
+  await dlg.getByRole("button", { name: /で予約する/ }).click();
+  await req; await page.waitForTimeout(500);
+  check("localStorage が使えなくても、フォームは開き、予約でき、完了画面が出る（画面のエラーなし）", await dlg.getByText("予約が完了しました").count() === 1 && errs.length === 0, errs.join(" | "));
+  await ctx.close();
+}
+{
+  // 管理画面：予約の詳細に連絡先（管理者だけ）
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  await page.locator('[data-item="1"]').click();
+  await page.waitForTimeout(400);
+  const ci = page.getByRole("dialog").getByLabel(/連絡先（任意・管理者のみ閲覧）/);
+  check("管理画面の予約の詳細に、連絡先が出る（一般の画面で入れた連絡先。100文字まで）", await ci.inputValue() === "090-1234-5678" && (await ci.getAttribute("maxlength")) === "100", await ci.inputValue());
   await ctx.close();
 }
 
