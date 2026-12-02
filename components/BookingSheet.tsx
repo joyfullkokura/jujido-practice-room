@@ -171,10 +171,10 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
               className={input} placeholder="十字 太郎" />
           </label>
           <label className="mt-4 block">
-            <span className={labelCls}>連絡先（電話番号か LINE の名前）<span className="ml-1 text-xs font-normal text-neutral-500">任意</span></span>
+            <span className={labelCls}>連絡先<span className="ml-1 text-xs font-normal text-neutral-500">任意</span></span>
             <input value={contact} onChange={(e) => setContact(e.target.value)} maxLength={100} autoComplete="tel" inputMode="text"
               className={input} placeholder="090-1234-5678 または LINE の名前" aria-describedby="contact-hint" />
-            <span id="contact-hint" className="mt-1 block text-xs text-neutral-500">取り消しなどのご連絡に使います（任意）。お店の人だけが見られます。</span>
+            <span id="contact-hint" className="mt-1 block text-xs text-neutral-500">電話番号、または、お店の公式LINEの友だちになっている場合はLINEの名前（任意）。取り消しなどのご連絡に使います。お店の人だけが見られます。</span>
           </label>
           <div className="mt-3 flex items-start gap-2 text-sm text-neutral-700">
             <input id="remember" type="checkbox" checked={remember} className="mt-0.5 size-5 shrink-0 accent-[#2f55c4]" data-testid="remember"

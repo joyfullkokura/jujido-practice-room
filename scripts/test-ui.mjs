@@ -1498,8 +1498,8 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   const openForm = async (time) => { const p = await pubPoint(page, 1, time); await page.mouse.click(p.x, p.y); await page.waitForTimeout(400); };
   await openForm("14:00");
   const ci = dlg.getByLabel(/連絡先/);
-  check("予約フォームに「連絡先（電話番号か LINE の名前）」の欄があり、任意。使う目的（取り消しなどのご連絡）と、お店の人だけが見られることが書いてある",
-    await ci.count() === 1 && ((await dlg.textContent()) ?? "").includes("取り消しなどのご連絡に使います（任意）") && ((await dlg.textContent()) ?? "").includes("お店の人だけが見られます") && (await ci.getAttribute("maxlength")) === "100");
+  check("予約フォームに「連絡先」の欄があり、説明は「電話番号、または、お店の公式LINEの友だちになっている場合はLINEの名前（任意）。取り消しなどのご連絡に使います。お店の人だけが見られます。」",
+    await ci.count() === 1 && ((await dlg.locator("#contact-hint").textContent()) ?? "").trim() === "電話番号、または、お店の公式LINEの友だちになっている場合はLINEの名前（任意）。取り消しなどのご連絡に使います。お店の人だけが見られます。" && (await ci.getAttribute("maxlength")) === "100");
   check("ブラウザの自動入力が効くように、名前は autocomplete=name、連絡先は autocomplete=tel", (await dlg.getByPlaceholder("十字 太郎").getAttribute("autocomplete")) === "name" && (await ci.getAttribute("autocomplete")) === "tel");
   const rm = dlg.getByTestId("remember");
   check("「この端末に覚える」のチェックがある（初期はオン）", await rm.isChecked());
