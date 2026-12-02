@@ -1377,9 +1377,22 @@ if (!has004) {
 
     // ───────── 連絡先（migration 021）：一般の人は入れられるが、読めるのは管理者だけ。名前は __TEST__・2099年だけ ─────────
     {
-      const dc = new Date(Date.parse(date + "T00:00:00Z") + 56 * 864e5).toISOString().slice(0, 10);   // テスト日と同じ曜日（営業日）
+      // テスト日と同じ曜日（営業日）のうち、ROOM の「ほかの予約から30分以上離れた1時間の空き」が4つ取れる日を選ぶ（定期のテストの仮押さえと重ならないように）
+      let dc = date, hrs = [];
+      for (const k of [56, 63, 70, 77, 84, 91, 98, 105, 112, 119]) {
+        dc = new Date(Date.parse(date + "T00:00:00Z") + k * 864e5).toISOString().slice(0, 10);
+        const bs = ((await sb.from("booked_slots").select("start_at, end_at").eq("room_id", ROOM).gte("start_at", at("00:00", dc)).lt("start_at", at("23:59", dc))).data ?? [])
+          .map((x) => [Date.parse(x.start_at), Date.parse(x.end_at)]);
+        hrs = [];
+        for (const h of [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]) {
+          const s0 = Date.parse(at(`${h}:00`, dc)) - 40 * 60e3, e0 = Date.parse(at(`${h}:00`, dc)) + 100 * 60e3;
+          if (!bs.some(([x, y]) => x < e0 && s0 < y) && hrs.length < 4) hrs.push(h);
+        }
+        if (hrs.length >= 4) break;
+      }
+      const T = (i) => [`${hrs[i]}:00`, `${hrs[i] + 1}:00`];
       const bookC = (s, e, contact) => sb.rpc("create_reservation", { p_room_id: ROOM, p_start_at: at(s, dc), p_end_at: at(e, dc), p_name: "__TEST__", p_contact: contact });
-      const probe = await bookC("12:00", "13:00", "090-0000-0000");
+      const probe = await bookC(...T(0), "090-0000-0000");
       if (probe.error?.code === "PGRST202") {
         console.log("\n⚠ migration 021 が未実行のため、連絡先のテストはスキップ");
       } else {
@@ -1399,16 +1412,16 @@ if (!has004) {
         check("booked_slots に contact の列を指定すると、エラーになる", !!r.error, desc(r));
         r = await sb.rpc("public_lesson_info", { p_from: dc, p_to: dc });
         check("公開の関数 public_lesson_info の返り値に連絡先は含まれない", !r.error && (r.data ?? []).every((x) => !("contact" in x) && !JSON.stringify(x).includes("090-0000-0000")), desc(r));
-        r = await sb.rpc("public_quote", { p_room_id: ROOM, p_start_at: at("12:00", dc), p_end_at: at("13:00", dc), p_people: 1 });
+        r = await sb.rpc("public_quote", { p_room_id: ROOM, p_start_at: at(T(0)[0], dc), p_end_at: at(T(0)[1], dc), p_people: 1 });
         check("公開の関数 public_quote は金額だけを返す（連絡先は含まれない）", !JSON.stringify(r.data ?? "").includes("090-0000-0000"), desc(r));
         // 長さ・空白
-        r = await bookC("14:00", "15:00", "あ".repeat(101));
+        r = await bookC(...T(1), "あ".repeat(101));
         check("連絡先は100文字まで（101文字は拒否）", !!r.error, desc(r));
-        r = await bookC("14:00", "15:00", "い".repeat(100));
+        r = await bookC(...T(1), "い".repeat(100));
         check("ちょうど100文字は入る", !r.error && typeof r.data === "number", desc(r));
-        r = await bookC("16:00", "17:00", "   ");
+        r = await bookC(...T(2), "   ");
         check("空白だけの連絡先は「なし」として予約できる", !r.error && (await row(r.data)) === null, desc(r));
-        r = await bookC("18:00", "19:00", null);
+        r = await bookC(...T(3), null);
         check("連絡先を送らなくても予約できる", !r.error && (await row(r.data)) === null, desc(r));
         r = await a.from("reservations").update({ contact: "う".repeat(101) }).eq("id", cid).select();
         check("管理者が直接入れる場合も100文字まで（101文字は拒否 23514）", r.error?.code === "23514", desc(r));
