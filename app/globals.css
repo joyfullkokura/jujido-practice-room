@@ -21,6 +21,13 @@ body { background: #fff; color: #1d2025; font-feature-settings: "palt" 1; }
 .animate-sheet-up { animation: sheet-up 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .animate-fade-in { animation: fade-in 0.18s ease-out; }
 
+/* 日を切り替えたとき、予約表が横にスライドして入れ替わる（次の日は右から、前の日は左から。0.3秒）。動きを減らす設定では動かさない */
+@keyframes slide-from-right { from { transform: translateX(32%); opacity: 0.35; } to { transform: none; opacity: 1; } }
+@keyframes slide-from-left { from { transform: translateX(-32%); opacity: 0.35; } to { transform: none; opacity: 1; } }
+.animate-slide-from-right { animation: slide-from-right 0.3s ease-out; }
+.animate-slide-from-left { animation: slide-from-left 0.3s ease-out; }
+@media (prefers-reduced-motion: reduce) { .animate-slide-from-right, .animate-slide-from-left { animation: none; } }
+
 /* 予約完了の鳥：下から飛び立って、小さく上下・傾きながら所定の位置に着く（約1秒）。動きを減らす設定では止める */
 @keyframes bird-fly {
   0%   { opacity: 0; transform: translate(-20px, 18px) rotate(10deg) scale(0.88); }

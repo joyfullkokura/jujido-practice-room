@@ -1733,55 +1733,92 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
 }
 
 
-// ───────── 日付の見え方（案2）：右端を引っぱると次の日 ─────────
+// ───────── 日付の見え方（案2）：両端を引っぱって前の日・次の日（スライド・日付の表示つき） ─────────
 {
   const { ctx, page } = await open({ ...devices["iPhone 13"], defaultBrowserType: undefined });
-  console.log("--- 一般の画面（スマホ）：右端を引っぱって次の日へ");
+  console.log("--- 一般の画面（スマホ）：端を引っぱって日を切り替える");
   const cdp = await ctx.newCDPSession(page);
   const touch = (type, pt) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: pt.x, y: pt.y }] });
   const box = page.locator("[data-timeline]");
   const label = async () => ((await page.getByTestId("date-label").textContent()) ?? "").trim();
   const toEnd = () => box.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
-  const pt = async () => { const b = await box.boundingBox(); return { x: b.x + b.width - 40, y: b.y + 80 }; };
+  const toStart = () => box.evaluate((el) => { el.scrollLeft = 0; });
+  const rightPt = async () => { const b = await box.boundingBox(); return { x: b.x + b.width - 60, y: b.y + 80 }; };
+  const leftPt = async () => { const b = await box.boundingBox(); return { x: b.x + 60, y: b.y + 80 }; };
   const drag = async (from, dx, dy = 0, { hold = false } = {}) => {
     await touch("touchStart", from);
     for (let i = 1; i <= 10; i++) { await touch("touchMove", { x: from.x - (dx * i) / 10, y: from.y + (dy * i) / 10 }); await page.waitForTimeout(16); }
-    if (!hold) { await touch("touchEnd"); await page.waitForTimeout(400); }
+    if (!hold) { await touch("touchEnd"); await page.waitForTimeout(450); }
   };
-  await toEnd();
-  await page.waitForTimeout(200);
-  let p = await pt();
-  await drag(p, 50, 0, { hold: true });
-  const ind = page.getByTestId("pull-next");
-  check("右端から少し引っぱると（50px）、端に「→ 次の日 11/28」が出る（まだ「離すと切り替え」ではない）", await ind.count() === 1 && ((await ind.textContent()) ?? "").includes("11/28") && !((await ind.textContent()) ?? "").includes("離すと切り替え"), (await ind.textContent().catch(() => "")) ?? "");
+  const ind = (d) => page.getByTestId(`pull-${d}`);
+  await toEnd(); await page.waitForTimeout(200);
+  let p = await rightPt();
+  await drag(p, 30, 0, { hold: true });
+  check("少し（30px）引っぱっただけでは、何も出ない（出始めるのは 40px から）", await ind("next").count() === 0);
+  await touch("touchEnd"); await page.waitForTimeout(300);
+  await drag(p, 70, 0, { hold: true });
+  check("70px 引っぱると、端に「→ 次の日 11/28」が出る（まだ「離すと切り替え」ではない）", await ind("next").count() === 1 && ((await ind("next").textContent()) ?? "").includes("11/28") && !((await ind("next").textContent()) ?? "").includes("離すと切り替え"));
+  await touch("touchEnd"); await page.waitForTimeout(400);
+  check("離しても、日は変わらず、表示も消える", (await label()) === "11月27日(金)" && await ind("next").count() === 0);
+  await toEnd(); p = await rightPt();
+  await drag(p, 105);
+  check("画面の幅の3割（390px の画面で 117px）に届かない 105px では、離しても切り替わらない", (await label()) === "11月27日(金)");
+  await toEnd(); p = await rightPt();
+  await drag(p, 130, 0, { hold: true });
+  check("130px まで引っぱると「離すと切り替え」に変わる", ((await ind("next").textContent().catch(() => "")) ?? "").includes("離すと切り替え"));
   await touch("touchEnd");
-  await page.waitForTimeout(400);
-  check("72px に届かないうちに離すと、日は変わらず、表示も消える", (await label()) === "11月27日(金)" && await ind.count() === 0);
-  await toEnd(); p = await pt();
-  await drag(p, 120, 0, { hold: true });
-  check("72px 以上まで引っぱると「離すと切り替え」に変わる", ((await ind.textContent().catch(() => "")) ?? "").includes("離すと切り替え"));
+  await page.waitForTimeout(80);
+  const cls = await box.getAttribute("class");
+  const anim = await box.evaluate((el) => ({ n: getComputedStyle(el).animationName, d: getComputedStyle(el).animationDuration }));
+  check("離すと次の日（11月28日(土)）に切り替わり、予約表が右から0.3秒でスライドして入る。予約フォームは開かない", (await label()) === "11月28日(土)" && (cls ?? "").includes("animate-slide-from-right") && anim.n === "slide-from-right" && anim.d === "0.3s" && await page.locator('[role="dialog"]').count() === 0, JSON.stringify(anim));
+  const toast = page.getByTestId("day-toast");
+  check("切り替えた直後に、上に「11月28日（土）」が出る", await toast.count() === 1 && ((await toast.textContent()) ?? "").trim() === "11月28日（土）");
+  await page.waitForTimeout(1400);
+  check("日付の表示は1秒ほどで消え、スライドの印も外れる", await toast.count() === 0 && !((await box.getAttribute("class")) ?? "").includes("animate-slide"));
+
+  // 前の日：左端で右へ引っぱる（今日より前には戻れない）
+  await toStart(); await page.waitForTimeout(200);
+  p = await leftPt();
+  await drag(p, -70, 0, { hold: true });
+  check("左端で右へ70px 引っぱると、端に「← 前の日 11/27」が出る", await ind("prev").count() === 1 && ((await ind("prev").textContent()) ?? "").includes("11/27"));
+  await touch("touchEnd"); await page.waitForTimeout(400);
+  check("離しても、日は変わらない（量が足りない）", (await label()) === "11月28日(土)");
+  await drag({ x: 12, y: p.y }, -150);
+  check("画面の左端から 24px 以内で始まった動きは無視する（iPhone の戻るジェスチャー用）。日は変わらない", (await label()) === "11月28日(土)" && await ind("prev").count() === 0);
+  await toStart(); p = await leftPt();
+  await drag(p, -130, 0, { hold: true });
   await touch("touchEnd");
-  await page.waitForTimeout(500);
-  check("そのまま離すと、次の日（11月28日(土)）に切り替わる。予約フォームは開かない", (await label()) === "11月28日(土)" && await page.locator('[role="dialog"]').count() === 0);
-  // 途中から勢いよく送って端に着いた場合は、次の日に行かない
+  await page.waitForTimeout(80);
+  check("左端で右へ130px 引っぱって離すと、前の日（11月27日(金)）に切り替わる", (await label()) === "11月27日(金)");
+  const t2 = page.getByTestId("day-toast");
+  check("左から0.3秒でスライドして入り、上に「11月27日（金）」が出る", await t2.count() === 1 && ((await t2.textContent()) ?? "").trim() === "11月27日（金）" && ((await box.getAttribute("class")) ?? "").includes("animate-slide-from-left"));
+  await page.waitForTimeout(1400);
+  // 今日より前には戻れない
+  await toStart(); await page.waitForTimeout(200); p = await leftPt();
+  await drag(p, -150, 0, { hold: true });
+  check("今日（11/27）では、前の日への引っぱりは出ず、離しても変わらない（今日より前には戻れない）", await ind("prev").count() === 0);
+  await touch("touchEnd"); await page.waitForTimeout(400);
+  check("（今日のまま）", (await label()) === "11月27日(金)");
+  // 右端でも、画面の右端から 24px 以内で始まった動きは無視する
+  await toEnd(); await page.waitForTimeout(200);
+  const bb = await box.boundingBox();
+  await drag({ x: bb.x + bb.width - 10, y: bb.y + 80 }, 150);
+  check("画面の右端から 24px 以内で始まった動きも無視する", (await label()) === "11月27日(金)");
+
+  // 誤作動を防ぐ条件（今までどおり）
   await box.evaluate((el) => { el.scrollLeft = el.scrollWidth - el.clientWidth - 150; });
   await page.waitForTimeout(200);
-  p = await pt();
-  const l0 = await label();
-  await drag({ x: p.x, y: p.y }, 320);
-  check("途中から送って右端に着いたとき（指を置いたときは端ではなかった）は、次の日に行かない", (await label()) === l0 && await box.evaluate((el) => el.scrollLeft + el.clientWidth >= el.scrollWidth - 1), `${l0} → ${await label()}`);
-  // 縦の動きが大きいとき・右へ戻す動き・端でないとき
-  await toEnd(); p = await pt();
-  await drag(p, 100, 100);
-  check("縦の動きが大きい（斜め）ときは、次の日に行かない", (await label()) === l0, `${l0} → ${await label()}`);
-  await drag({ x: p.x - 200, y: p.y }, -120);
-  check("右へ戻す動きでは、次の日に行かない", (await label()) === l0);
-  await box.evaluate((el) => { el.scrollLeft = 0; });
-  await page.waitForTimeout(200);
-  await drag(p, 150);
-  check("端でないとき、横になぞると予約表がスクロールするだけで、日は変わらない", (await label()) === l0 && await box.evaluate((el) => el.scrollLeft) > 50);
-  // 今日の日付に戻るボタン・前の日は引っぱりではできない（ボタンだけ）
-  check("前の日に切り替える引っぱりはない（左端は引っぱっても変わらない）", await (async () => { await box.evaluate((el) => { el.scrollLeft = 0; }); await page.waitForTimeout(200); const b = await box.boundingBox(); await touch("touchStart", { x: b.x + 100, y: b.y + 80 }); for (let i = 1; i <= 10; i++) { await touch("touchMove", { x: b.x + 100 + i * 20, y: b.y + 80 }); await page.waitForTimeout(16); } await touch("touchEnd"); await page.waitForTimeout(400); return (await label()) === l0; })());
+  p = await rightPt();
+  await drag(p, 320);
+  check("途中から送って右端に着いたとき（指を置いたときは端ではなかった）は、日を切り替えない", (await label()) === "11月27日(金)" && await box.evaluate((el) => el.scrollLeft + el.clientWidth >= el.scrollWidth - 1));
+  await toEnd(); p = await rightPt();
+  await drag(p, 150, 150);
+  check("縦の動きが大きい（斜め）ときは、切り替えない", (await label()) === "11月27日(金)");
+  await drag({ x: p.x - 200, y: p.y }, -150);
+  check("右端で、右へ戻す動きでは、切り替えない", (await label()) === "11月27日(金)");
+  await toStart(); p = await leftPt();
+  await drag(p, 200);
+  check("端でないところから横になぞると、予約表がスクロールするだけで、日は変わらない", (await label()) === "11月27日(金)" && await box.evaluate((el) => el.scrollLeft) > 50);
   await ctx.close();
 }
 {
@@ -1791,30 +1828,54 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   await box.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
   const b = await box.boundingBox();
   await page.mouse.move(b.x + b.width - 40, b.y + 80); await page.mouse.down();
-  await page.mouse.move(b.x + b.width - 200, b.y + 80, { steps: 8 }); await page.mouse.up();
+  await page.mouse.move(b.x + b.width - 300, b.y + 80, { steps: 8 }); await page.mouse.up();
   await page.waitForTimeout(300);
   check("PC のマウスのドラッグでは、次の日に切り替わらない", ((await page.getByTestId("date-label").textContent()) ?? "").trim() === "11月27日(金)" && await page.getByTestId("pull-next").count() === 0);
   await ctx.close();
 }
 {
-  // 管理画面（スマホ）：同じ引っぱりで次の日へ
-  const ctx = await browser.newContext({ ...devices["iPhone 13"], defaultBrowserType: undefined, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
-  const page = await ctx.newPage();
-  await page.clock.setFixedTime(new Date(NOW));
-  await openAdmin(page, url);
-  console.log("--- 管理画面（スマホ）：右端を引っぱって次の日へ");
+  // 「動きを減らす」設定：スライドしない（日付の表示は出す）
+  const { ctx, page } = await open({ ...devices["iPhone 13"], defaultBrowserType: undefined, reducedMotion: "reduce" });
   const cdp = await ctx.newCDPSession(page);
   const touch = (type, pt) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: pt.x, y: pt.y }] });
   const box = page.locator("[data-timeline]");
   await box.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
   await page.waitForTimeout(200);
-  const b = await box.boundingBox();
-  const from = { x: b.x + b.width - 40, y: b.y + 120 };
+  const b = await box.boundingBox(); const from = { x: b.x + b.width - 60, y: b.y + 80 };
   await touch("touchStart", from);
-  for (let i = 1; i <= 10; i++) { await touch("touchMove", { x: from.x - i * 12, y: from.y }); await page.waitForTimeout(16); }
+  for (let i = 1; i <= 10; i++) { await touch("touchMove", { x: from.x - i * 13, y: from.y }); await page.waitForTimeout(16); }
   await touch("touchEnd");
-  await page.waitForTimeout(600);
-  check("管理画面でも、右端を引っぱると次の日（11月28日(土)）に切り替わる。予約の編集は開かない", ((await page.getByTestId("date-label").textContent()) ?? "").trim() === "11月28日(土)" && await page.locator('[role="dialog"]').count() === 0);
+  await page.waitForTimeout(100);
+  const an = await box.evaluate((el) => getComputedStyle(el).animationName);
+  check("「動きを減らす」設定のときは、日を切り替えても予約表はスライドしない（日付の表示は出る）", ((await page.getByTestId("date-label").textContent()) ?? "").trim() === "11月28日(土)" && an === "none" && await page.getByTestId("day-toast").count() === 1, an);
+  await ctx.close();
+}
+{
+  // 管理画面（スマホ）：同じ引っぱりで次の日・前の日へ（過去の日にも戻れる）
+  const ctx = await browser.newContext({ ...devices["iPhone 13"], defaultBrowserType: undefined, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  console.log("--- 管理画面（スマホ）：端を引っぱって日を切り替える");
+  const cdp = await ctx.newCDPSession(page);
+  const touch = (type, pt) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: pt.x, y: pt.y }] });
+  const box = page.locator("[data-timeline]");
+  const label = async () => ((await page.getByTestId("date-label").textContent()) ?? "").trim();
+  const pullBy = async (edge, dx) => {
+    await box.evaluate((el, e) => { el.scrollLeft = e === "end" ? el.scrollWidth : 0; }, edge);
+    await page.waitForTimeout(200);
+    const b = await box.boundingBox();
+    const from = { x: b.x + (edge === "end" ? b.width - 60 : 60), y: b.y + 130 };
+    await touch("touchStart", from);
+    for (let i = 1; i <= 10; i++) { await touch("touchMove", { x: from.x + (dx * i) / 10, y: from.y }); await page.waitForTimeout(16); }
+    await touch("touchEnd");
+    await page.waitForTimeout(600);
+  };
+  await pullBy("end", -130);
+  check("管理画面でも、右端を引っぱると次の日（11月28日(土)）に切り替わる。予約の編集は開かない", (await label()) === "11月28日(土)" && await page.locator('[role="dialog"]').count() === 0);
+  await pullBy("start", 130);
+  await pullBy("start", 130);
+  check("左端で右へ引っぱると前の日へ戻れる。管理画面は過去の日（11月26日(木)）にも戻れる", (await label()) === "11月26日(木)");
   await ctx.close();
 }
 

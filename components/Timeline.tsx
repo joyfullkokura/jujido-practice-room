@@ -32,7 +32,7 @@ const PX = QW / 15;       // 1分あたり
  * 空いているところをクリック（タップ）で範囲を選ぶ。PC はマウスでドラッグもできる。
  * 予約ブロックは onItem があれば押せる（管理画面は編集、一般の画面は押せない）。
  */
-export default function Timeline({ rows, range, hours, now, selection, onPick, onItem, onRoomTap, rules, scrollTo, topRow, pullNext }: {
+export default function Timeline({ rows, range, hours, now, selection, onPick, onItem, onRoomTap, rules, scrollTo, topRow, pullNext, pullPrev }: {
   rows: TLRow[];
   range: { open: number; close: number };
   /** その日の営業時間（外側は灰色。管理者は営業時間外も登録できる）。null は休業日 */
@@ -45,10 +45,11 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
   /** 指定すると、部屋の名前を押せる（写真・説明のシートを開く用） */
   onRoomTap?: (roomId: number) => void;
   /**
-   * 指（タッチ）で、予約表を右端まで送ったあと、さらに左へ引っぱって離すと次の日へ（label は「12/4」など）。
-   * 前の日は iPhone の戻るジェスチャーとぶつかるので、ボタン・日付の帯で切り替える
+   * 指（タッチ）で、予約表を右端まで送ったあと、さらに左へ引っぱって（画面の幅の約3割）離すと次の日へ（pullPrev は逆：左端で右へ引っぱると前の日へ）。
+   * label は端に出す「12/4」、toast は切り替えたあとに上に1秒出す「12月4日（金）」。切り替えるとき、予約表は横にスライドして入れ替わる
    */
-  pullNext?: { label: string; onGo: () => void };
+  pullNext?: { label: string; toast: string; onGo: () => void };
+  pullPrev?: { label: string; toast: string; onGo: () => void };
   rules?: PickRules;
   /** key が変わったとき（日付を変えたときなど）、minute の少し手前まで横スクロールする */
   scrollTo?: { key: string; minute: number };
@@ -76,43 +77,61 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
 
   // 今の時刻付近（または指定の時刻）まで自動で横スクロール
   const boxRef = useRef<HTMLDivElement>(null);
-  const [pull, setPull] = useState(0);   // 引っぱっている量（px。0＝引っぱっていない）
-  const pullRef = useRef(pullNext);
-  pullRef.current = pullNext;
+  const [pull, setPull] = useState<{ dir: "next" | "prev"; shown: number; ready: boolean } | null>(null);   // 引っぱっている途中の表示
+  const [slide, setSlide] = useState<"next" | "prev" | null>(null);   // 切り替えたときのスライド
+  const [toast, setToast] = useState<string | null>(null);            // 切り替えた直後に上に出す日付
+  const pullRef = useRef({ next: pullNext, prev: pullPrev });
+  pullRef.current = { next: pullNext, prev: pullPrev };
   useEffect(() => {
     const el = boxRef.current;
     if (!el) return;
-    const DEAD = 24, GO = 72;   // 24px までは何も出さない（誤作動を避ける）。72px 以上で離すと切り替わる
-    let st: { x: number; y: number; state: "wait" | "pull" | "off" } | null = null;
+    const timers: number[] = [];
+    const DEAD = 40, EDGE = 24;   // 40px までは何も出さない（誤作動を避ける）。画面の端から 24px 以内で始まった動きは、iPhone の戻るジェスチャーなので無視する
+    type St = { x: number; y: number; state: "wait" | "pull" | "off"; nextOk: boolean; prevOk: boolean; go: number; dir?: "next" | "prev"; amount: number };
+    let st: St | null = null;
     const atEnd = () => el.scrollLeft + el.clientWidth >= el.scrollWidth - 1;
+    const atStart = () => el.scrollLeft <= 0;
     const start = (e: TouchEvent) => {
-      // 指を置いた時点で、すでに右端まで来ているときだけ数える（途中から勢いよく送って端に着いたときは、次の日に行かない）
-      st = e.touches.length === 1 && pullRef.current && atEnd() && !document.querySelector('[role="dialog"]')
-        ? { x: e.touches[0].clientX, y: e.touches[0].clientY, state: "wait" } : null;
+      st = null;
+      if (e.touches.length !== 1 || document.querySelector('[role="dialog"]')) return;
+      const x = e.touches[0].clientX;
+      if (x < EDGE || x > window.innerWidth - EDGE) return;
+      // 指を置いた時点で、すでに端まで来ているときだけ数える（途中から勢いよく送って端に着いたときは、日を切り替えない）
+      const nextOk = !!pullRef.current.next && atEnd(), prevOk = !!pullRef.current.prev && atStart();
+      if (!nextOk && !prevOk) return;
+      st = { x, y: e.touches[0].clientY, state: "wait", nextOk, prevOk, go: Math.min(160, Math.max(90, Math.round(el.clientWidth * 0.3))), amount: 0 };   // 切り替える量：画面の幅の約3割（スマホで 110〜120px）
     };
     const move = (e: TouchEvent) => {
       if (!st || st.state === "off") return;
-      const dx = st.x - e.touches[0].clientX, dy = Math.abs(st.y - e.touches[0].clientY);
+      const raw = st.x - e.touches[0].clientX, dy = Math.abs(st.y - e.touches[0].clientY);
       if (st.state === "wait") {
-        if (Math.abs(dx) + dy < 8) return;
-        if (dx > 0 && dx >= dy * 2) st.state = "pull"; else { st.state = "off"; return; }   // 横向きがはっきりしているときだけ（縦スクロール・右へ戻す動きは無視）
+        if (Math.abs(raw) + dy < 8) return;
+        const dir = raw > 0 ? "next" : "prev";
+        // 横向きがはっきりしている（縦の2倍以上）ときだけ。端と向きが合わない動き（右端で右へ戻す、など）は無視
+        if (Math.abs(raw) >= dy * 2 && (dir === "next" ? st.nextOk : st.prevOk)) { st.state = "pull"; st.dir = dir; } else { st.state = "off"; return; }
       }
-      if (!atEnd()) { st.state = "off"; setPull(0); return; }
-      setPull(Math.max(0, dx));
+      const edgeOk = st.dir === "next" ? atEnd() : atStart();
+      if (!edgeOk) { st.state = "off"; setPull(null); return; }
+      st.amount = Math.max(0, st.dir === "next" ? raw : -raw);
+      setPull({ dir: st.dir!, shown: Math.max(0, st.amount - DEAD), ready: st.amount >= st.go });
     };
     const end = (e: TouchEvent) => {
       const s = st; st = null;
-      if (!s || s.state !== "pull") { setPull(0); return; }
+      setPull(null);
+      if (!s || s.state !== "pull" || !s.dir || e.type !== "touchend") return;
       const x = e.changedTouches[0]?.clientX ?? s.x;
-      const dx = s.x - x;
-      setPull(0);
-      if (e.type === "touchend" && dx >= GO) pullRef.current?.onGo();
+      const amount = s.dir === "next" ? s.x - x : x - s.x;
+      const p = pullRef.current[s.dir];
+      if (amount < s.go || !p) return;
+      p.onGo();
+      setSlide(s.dir); setToast(p.toast);
+      timers.push(window.setTimeout(() => setSlide(null), 400), window.setTimeout(() => setToast(null), 1100));
     };
     el.addEventListener("touchstart", start, { passive: true });
     el.addEventListener("touchmove", move, { passive: true });
     el.addEventListener("touchend", end, { passive: true });
     el.addEventListener("touchcancel", end, { passive: true });
-    return () => { el.removeEventListener("touchstart", start); el.removeEventListener("touchmove", move); el.removeEventListener("touchend", end); el.removeEventListener("touchcancel", end); };
+    return () => { el.removeEventListener("touchstart", start); el.removeEventListener("touchmove", move); el.removeEventListener("touchend", end); el.removeEventListener("touchcancel", end); timers.forEach(clearTimeout); };
   }, []);
   const scrollKey = scrollTo ? `${scrollTo.key}` : "";
   useEffect(() => {
@@ -173,7 +192,7 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
 
   return (
     <div className="relative">
-    <div ref={boxRef} className="overflow-x-auto overscroll-x-contain border-y border-neutral-200 md:border" data-timeline>
+    <div ref={boxRef} className={`overflow-x-auto overscroll-x-contain border-y border-neutral-200 md:border ${slide === "next" ? "animate-slide-from-right" : slide === "prev" ? "animate-slide-from-left" : ""}`} data-timeline>
       <div style={{ width: `calc(var(--tl-label) + ${width}px)` }} className="[--tl-label:6.5rem] md:[--tl-label:9rem]">
         {/* 時刻の見出し */}
         <div className="flex h-7 border-b border-neutral-200 bg-white">
@@ -285,13 +304,19 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
         ))}
       </div>
     </div>
-    {pullNext && pull > 24 && (
-      <div data-testid="pull-next" aria-hidden className={`pointer-events-none absolute inset-y-0 right-0 flex flex-col items-center justify-center overflow-hidden text-xs font-semibold ${pull >= 72 ? "bg-accent text-white" : "bg-accent-soft text-accent"}`}
-        style={{ width: Math.min(pull - 24, 96) }}>
-        <span className="whitespace-nowrap">→ 次の日</span>
-        <span className="whitespace-nowrap tabular-nums">{pullNext.label}</span>
-        {pull >= 72 && <span className="whitespace-nowrap text-[10px] font-normal">離すと切り替え</span>}
-      </div>
+    {pull && pull.shown > 0 && (() => {
+      const p = pull.dir === "next" ? pullNext : pullPrev;
+      return p && (
+        <div data-testid={`pull-${pull.dir}`} aria-hidden className={`pointer-events-none absolute inset-y-0 ${pull.dir === "next" ? "right-0" : "left-0"} z-30 flex flex-col items-center justify-center overflow-hidden text-xs font-semibold ${pull.ready ? "bg-accent text-white" : "bg-accent-soft text-accent"}`}
+          style={{ width: Math.min(pull.shown + 16, 104) }}>
+          <span className="whitespace-nowrap">{pull.dir === "next" ? "→ 次の日" : "← 前の日"}</span>
+          <span className="whitespace-nowrap tabular-nums">{p.label}</span>
+          {pull.ready && <span className="whitespace-nowrap text-[10px] font-normal">離すと切り替え</span>}
+        </div>
+      );
+    })()}
+    {toast && (
+      <div role="status" data-testid="day-toast" className="pointer-events-none absolute top-2 left-1/2 z-30 -translate-x-1/2 rounded-sm bg-neutral-900 px-3 py-1.5 text-sm font-semibold whitespace-nowrap text-white tabular-nums">{toast}</div>
     )}
     </div>
   );
