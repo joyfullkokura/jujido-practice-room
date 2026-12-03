@@ -686,8 +686,20 @@ async function trackPoint(page, room, time) {
   check("プランを選ばないと進めない", await dlg.getByText("プラン（月2回・3回・4回）を選んでください。").count() === 1);
   await dlg.getByLabel("プラン").selectOption("3");
   await checkBtn.click();
-  check("月謝がないと進めない", await dlg.getByText("月謝を入力してください。").count() === 1);
+  check("会場費がないと進めない（月謝は未入力でもよい）", await dlg.getByText("会場費（%か金額）を入力してください。").count() === 1 && await dlg.getByText("月謝を入力してください。").count() === 0);
   const val = async (l) => dlg.getByLabel(l, { exact: true }).inputValue();
+  // 月謝は未入力のまま、会場費（円）だけを入れる
+  await dlg.getByLabel("会場費（円）").fill("3000");
+  let dreq = page.waitForRequest((r) => /rpc\/create_lesson/.test(r.url()));
+  await checkBtn.click();
+  let df = (await dreq).postDataJSON().p_fields;
+  check("月謝が未入力でも、会場費の金額だけで進める（「会場費が月謝を超えています」は出ない）。月謝は null、会場費 3,000円", await dlg.getByText("会場費が月謝を超えています。").count() === 0 && df.monthly_fee === null && df.venue_fee === 3000 && df.venue_rate === null, JSON.stringify(df));
+  await dlg.getByLabel("月謝", { exact: true }).fill("0");
+  dreq = page.waitForRequest((r) => /rpc\/create_lesson/.test(r.url()));
+  await checkBtn.click();
+  df = (await dreq).postDataJSON().p_fields;
+  check("月謝が 0 のときも、比較しない。0 のまま保存せず、月謝なし（null）として扱う", await dlg.getByText("会場費が月謝を超えています。").count() === 0 && df.monthly_fee === null && df.venue_fee === 3000, JSON.stringify(df));
+  await dlg.getByLabel("会場費（円）").fill("");
   await dlg.getByLabel("月謝", { exact: true }).fill("20000");
   await dlg.getByLabel("会場費（%）").fill("30");
   check("会場費を「%」で入れると金額が自動計算（月謝2万円の30% = 6,000円）", await val("会場費（円）") === "6000", await val("会場費（円）"));
@@ -753,7 +765,21 @@ async function trackPoint(page, room, time) {
   await items.nth(1).locator("button").click();
   await page.waitForTimeout(400);
   await dlg.getByRole("button", { name: "保存", exact: true }).click();
-  check("未設定の定期は、プランと月謝を入れるまで保存できない", await dlg.getByText("プラン（月2回・3回・4回）を選んでください。").count() === 1);
+  check("未設定の定期は、プランと会場費を入れるまで保存できない", await dlg.getByText("プラン（月2回・3回・4回）を選んでください。").count() === 1);
+  // 月謝は未入力のまま、会場費だけで保存できる。月謝が入っているときは、今までどおり比較する
+  await dlg.getByLabel("プラン").selectOption("4");
+  await dlg.getByLabel("会場費（円）").fill("3000");
+  await dlg.getByLabel("月謝", { exact: true }).fill("2000");
+  await dlg.getByRole("button", { name: "保存", exact: true }).click();
+  check("月謝が入っていて、会場費がそれより多いときは、今までどおり「会場費が月謝を超えています」で保存できない", await dlg.getByText("会場費が月謝を超えています。").count() === 1);
+  await dlg.getByLabel("月謝", { exact: true }).fill("");
+  req = page.waitForRequest((r) => /rpc\/update_lesson/.test(r.url()));
+  await dlg.getByRole("button", { name: "保存", exact: true }).click();
+  const uf = (await req).postDataJSON().p_fields;
+  check("月謝を空にすると、会場費だけで保存できる（update_lesson：月謝 null・会場費 3,000円）", uf.monthly_fee === null && uf.venue_fee === 3000 && uf.plan_count === 4, JSON.stringify(uf));
+  await page.waitForTimeout(400);
+  await items.nth(1).locator("button").click();
+  await page.waitForTimeout(400);
   check("終了日が入っている定期（旧 定期 太郎）でも「この定期を終了」が出る（今日以降の枠を開放する手段が残る）", await dlg.getByRole("button", { name: "この定期を終了" }).count() === 1);
   await closeSheet(page);
   await items.nth(0).locator("button").click();

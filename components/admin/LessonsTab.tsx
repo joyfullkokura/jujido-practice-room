@@ -53,7 +53,7 @@ export default function LessonsTab({ rooms, skipped, attention, onChanged }: {
   useEffect(() => { load(); }, [load]);
   const room = (id: number) => rooms.find((r) => r.id === id)?.name ?? String(id);
   const reload = () => { load(); onChanged(); };
-  const unset = (l: LessonRow) => l.plan_count == null || l.monthly_fee == null;
+  const unset = (l: LessonRow) => l.plan_count == null || l.venue_fee == null;   // 月謝は未入力でもよい（会場費だけで運用する定期もある）
   // 終了済み（終了日が過ぎたもの）は、初期状態では一覧から隠す。月末の確定・会場費の請求は、終了済みの過去分も今までどおり扱う（list を使う）
   const today = nowJST().date;
   const [showEnded, setShowEnded] = useState(false);
@@ -145,16 +145,16 @@ function LessonSheet({ form: initial, rooms, onClose, onDone }: { form: Form; ro
   const payload = () => ({
     student_name: f.student_name.trim(), school: f.school.trim(), teacher: f.teacher, course: f.course.trim(), contact: f.contact.trim(), note: f.note.trim(),
     room_id: f.room_id, weekday: f.weekday, start_time: hhmm(f.start), end_time: hhmm(f.end),
-    plan_count: f.plan || null, monthly_fee: f.fee.fee, venue_rate: f.fee.rate, venue_fee: f.fee.venue, parking: f.parking,
+    plan_count: f.plan || null, monthly_fee: f.fee.fee || null, venue_rate: f.fee.rate, venue_fee: f.fee.venue, parking: f.parking,
     starts_on: f.starts_on, ends_on: f.ends_on || null, auto_extend: f.auto_extend,
   });
   const validate = () => {
     if (!f.student_name.trim()) return "生徒名を入力してください。";
     if (f.end <= f.start) return "終了は開始より後にしてください。";
     if (!f.plan) return "プラン（月2回・3回・4回）を選んでください。";
-    if (f.fee.fee == null) return "月謝を入力してください。";
+    // 月謝は未入力（または 0）のままでもよい（音楽教室の担当者は、会場費だけを入れる）。月謝が入っているときだけ、会場費との比較をする
     if (f.fee.venue == null) return "会場費（%か金額）を入力してください。";
-    if (f.fee.venue > f.fee.fee) return "会場費が月謝を超えています。";
+    if (f.fee.fee != null && f.fee.fee > 0 && f.fee.venue > f.fee.fee) return "会場費が月謝を超えています。";
     return "";
   };
   const share = teacherShare(f.fee);
@@ -212,7 +212,7 @@ function LessonSheet({ form: initial, rooms, onClose, onDone }: { form: Form; ro
   const parkingNg = plan?.some((r) => !r.ok && (r.reason ?? "").startsWith("駐車場"));
   return (
     <BottomSheet wide onClose={onClose} label={isNew ? "定期レッスンの登録" : "定期レッスンの編集"}>
-      <form onSubmit={check} className="space-y-5 pt-1">
+      <form noValidate onSubmit={check} className="space-y-5 pt-1">
         <h2 className="text-xl font-bold">{isNew ? "定期レッスンの登録" : "定期レッスンの編集"}</h2>
 
         <section className="grid grid-cols-2 gap-3 md:grid-cols-4">

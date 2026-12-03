@@ -160,7 +160,7 @@ function EditBill({ bill, onClose, onSave }: { bill: BillRow; onClose: () => voi
     <div role="dialog" aria-label="請求の金額・備考" className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 md:items-center">
       <form className="w-full max-w-md space-y-4 border border-neutral-200 bg-white p-5" onSubmit={(e) => {
         e.preventDefault();
-        if (fee != null && venue > fee) return setErr("会場費が月謝を超えています。");
+        if (fee != null && fee > 0 && venue > fee) return setErr("会場費が月謝を超えています。");   // 月謝が未入力（0）のときは比較しない
         onSave({ monthly_fee: fee, venue_fee: venue, venue_rate: fee ? Math.round((venue * 10000) / fee) / 100 : null, note: note.trim() || null });
       }}>
         <h3 className="text-lg font-bold">{bill.student_name}　{bill.month.slice(0, 7).replace("-", "年")}月分</h3>
