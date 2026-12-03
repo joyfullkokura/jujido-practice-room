@@ -8,8 +8,8 @@ import { shift } from "@/lib/lessonMonth";
 import { Badge, Button, Notice, SectionTitle, inputCls } from "@/components/ui";
 
 /** 会場費の請求・入金管理（定期レッスン）：月ごとに請求を作成・表示し、入金の状況を付ける。金額は税込 */
-export default function VenueFeesView() {
-  const [month, setMonth] = useState(() => nowJST().date.slice(0, 7));
+export default function VenueFeesView({ initialMonth }: { initialMonth?: string }) {
+  const [month, setMonth] = useState(() => initialMonth ?? nowJST().date.slice(0, 7));
   const [bills, setBills] = useState<BillRow[]>([]);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
@@ -23,7 +23,7 @@ export default function VenueFeesView() {
       if (error) setError(explain(error));
       else {
         const g = (data as { created: number; existing: number; skipped: number }[])?.[0];
-        if (g?.skipped) setInfo(`プランか会場費が未設定の定期レッスンが ${g.skipped}件 あるため、請求を作っていません（「定期レッスン」で設定してください）。`);
+        if (g?.skipped) setInfo(`会場費が未設定の定期レッスンが ${g.skipped}件 あるため、請求を作っていません（「定期レッスン」で設定してください）。`);
       }
     }
     const r = await fetchBills(month);

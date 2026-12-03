@@ -9,12 +9,12 @@ import { Button, Notice, inputCls } from "@/components/ui";
 import VenueFeesView from "@/components/admin/VenueFeesView";
 
 /** 売上管理：月ごとの一般貸出の売上一覧。支払状況の変更、未払いは赤 */
-export default function SalesTab({ rooms }: { rooms: RoomRow[] }) {
+export default function SalesTab({ rooms, initialVenueMonth }: { rooms: RoomRow[]; /** 指定すると、最初から「会場費（定期レッスン）」をその月（YYYY-MM）で開く */ initialVenueMonth?: string }) {
   const [month, setMonth] = useState(() => nowJST().date.slice(0, 7));
   const [rows, setRows] = useState<ReservationRow[]>([]);
   const [error, setError] = useState("");
   const [onlyUnpaid, setOnlyUnpaid] = useState(false);
-  const [view, setView] = useState<"rental" | "venue">("rental");
+  const [view, setView] = useState<"rental" | "venue">(initialVenueMonth ? "venue" : "rental");
 
   const load = useCallback(async () => {
     const days = monthDays(month);
@@ -45,7 +45,7 @@ export default function SalesTab({ rooms }: { rooms: RoomRow[] }) {
           </button>
         ))}
       </div>
-      {view === "venue" ? <VenueFeesView /> : <>
+      {view === "venue" ? <VenueFeesView initialMonth={initialVenueMonth} /> : <>
       <div className="flex flex-wrap items-center gap-2">
         <input type="month" aria-label="月" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} className={`${inputCls} max-w-44 tabular-nums`} />
         <div className="flex">

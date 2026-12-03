@@ -35,8 +35,10 @@ const formOf = (l: LessonRow): Form => ({
 });
 
 /** 定期レッスン：一覧と登録・編集。登録すると1年分が「仮押さえ」になり、一般の予約画面では選べなくなる */
-export default function LessonsTab({ rooms, skipped, attention, onChanged }: {
+export default function LessonsTab({ rooms, skipped, attention, onChanged, onVenueFees }: {
   rooms: RoomRow[]; skipped: SkippedHold[];
+  /** 売上 → 会場費（定期レッスン）を、その月（YYYY-MM）で開く */
+  onVenueFees?: (month: string) => void;
   /** 「チェックの外し忘れ」の対象（今月・来月） */
   attention: Attention[]; onChanged: () => void;
 }) {
@@ -53,7 +55,7 @@ export default function LessonsTab({ rooms, skipped, attention, onChanged }: {
   useEffect(() => { load(); }, [load]);
   const room = (id: number) => rooms.find((r) => r.id === id)?.name ?? String(id);
   const reload = () => { load(); onChanged(); };
-  const unset = (l: LessonRow) => l.plan_count == null || l.venue_fee == null;   // 月謝は未入力でもよい（会場費だけで運用する定期もある）
+  const unset = (l: LessonRow) => l.venue_fee == null;   // 会場費がないときだけ「未設定」（月謝・プランは空でもよい）   // 月謝は未入力でもよい（会場費だけで運用する定期もある）
   // 終了済み（終了日が過ぎたもの）は、初期状態では一覧から隠す。月末の確定・会場費の請求は、終了済みの過去分も今までどおり扱う（list を使う）
   const today = nowJST().date;
   const [showEnded, setShowEnded] = useState(false);
@@ -109,7 +111,7 @@ export default function LessonsTab({ rooms, skipped, attention, onChanged }: {
               <span className="text-xs text-neutral-600 tabular-nums">毎週{WEEKDAYS[l.weekday]}曜　{fmtMin(min(l.start_time))}〜{fmtMin(min(l.end_time))}</span>
               <span className="text-xs text-neutral-600">{room(l.room_id)}　{l.teacher ? `${l.teacher}先生` : "講師なし"}{l.course ? `　${l.course}` : ""}</span>
               <span className="text-xs text-neutral-600 tabular-nums">
-                {l.plan_count ? `月${l.plan_count}回` : "プラン未設定"}　{l.monthly_fee != null ? `月謝 ${yen(l.monthly_fee)}` : ""}
+                {l.plan_count ? `月${l.plan_count}回` : "プランなし"}　{l.monthly_fee != null ? `月謝 ${yen(l.monthly_fee)}` : ""}
                 {l.venue_fee != null ? `　会場費 ${yen(l.venue_fee)}${l.venue_rate != null ? `（${l.venue_rate}%）` : ""}` : ""}
                 {l.parking > 0 ? `　駐車場 ${l.parking}台` : ""}
               </span>
@@ -127,13 +129,13 @@ export default function LessonsTab({ rooms, skipped, attention, onChanged }: {
       </>}
 
       {editing && (
-        <LessonSheet form={editing} rooms={rooms} onClose={() => setEditing(null)} onDone={() => { setEditing(null); reload(); }} />
+        <LessonSheet form={editing} rooms={rooms} onVenueFees={onVenueFees} onClose={() => setEditing(null)} onDone={() => { setEditing(null); reload(); }} />
       )}
     </div>
   );
 }
 
-function LessonSheet({ form: initial, rooms, onClose, onDone }: { form: Form; rooms: RoomRow[]; onClose: () => void; onDone: () => void }) {
+function LessonSheet({ form: initial, rooms, onClose, onDone, onVenueFees }: { form: Form; rooms: RoomRow[]; onClose: () => void; onDone: () => void; onVenueFees?: (month: string) => void }) {
   const [f, setF] = useState<Form>(initial);
   const isNew = !f.id;
   const [error, setError] = useState("");
@@ -151,7 +153,6 @@ function LessonSheet({ form: initial, rooms, onClose, onDone }: { form: Form; ro
   const validate = () => {
     if (!f.student_name.trim()) return "生徒名を入力してください。";
     if (f.end <= f.start) return "終了は開始より後にしてください。";
-    if (!f.plan) return "プラン（月2回・3回・4回）を選んでください。";
     // 月謝は未入力（または 0）のままでもよい（音楽教室の担当者は、会場費だけを入れる）。月謝が入っているときだけ、会場費との比較をする
     if (f.fee.venue == null) return "会場費（%か金額）を入力してください。";
     if (f.fee.fee != null && f.fee.fee > 0 && f.fee.venue > f.fee.fee) return "会場費が月謝を超えています。";
@@ -251,13 +252,13 @@ function LessonSheet({ form: initial, rooms, onClose, onDone }: { form: Form; ro
         </section>
 
         <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <Field label="プラン（月の回数）">
+          <Field label="プラン（月の回数）" hint="決めなくてもかまいません（任意）">
             <select aria-label="プラン" value={f.plan} onChange={(e) => set({ plan: Number(e.target.value) })} className={inputCls}>
-              <option value={0}>選んでください</option>
+              <option value={0}>決めない（任意）</option>
               {[2, 3, 4].map((n) => <option key={n} value={n}>月{n}回</option>)}
             </select>
           </Field>
-          <Field label="月謝（円）">
+          <Field label="月謝（円）" hint="空でもかまいません。会場費だけでも保存できます">
             <input aria-label="月謝" type="number" min={0} inputMode="numeric" value={f.fee.fee ?? ""} onChange={(e) => set({ fee: setMonthly(f.fee, num(e.target.value)) })} className={`${inputCls} tabular-nums`} />
           </Field>
           <Field label="会場費（%）" hint="月謝に対する割合">
@@ -297,6 +298,9 @@ function LessonSheet({ form: initial, rooms, onClose, onDone }: { form: Form; ro
         <div className="flex flex-wrap gap-2 border-t border-neutral-200 pt-4">
           {!plan && <Button type="submit" variant="primary" disabled={busy} className="min-w-32">{busy ? "処理中…" : isNew ? "1年分を確認" : "保存"}</Button>}
           <Button onClick={onClose}>閉じる</Button>
+          {!isNew && onVenueFees && (
+            <Button onClick={() => { const m = nowJST().date.slice(0, 7); onClose(); onVenueFees(m); }}>この月（{Number(nowJST().date.slice(5, 7))}月）の会場費を直す</Button>
+          )}
           {!isNew && <Button variant="danger" className="md:ml-auto" onClick={end}>この定期を終了</Button>}
         </div>
       </form>

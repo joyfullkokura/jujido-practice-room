@@ -1109,7 +1109,7 @@ if (!has004) {
         r = await a.rpc("generate_lesson_bills", { p_month: monthB });
         const g1 = r.data?.[0];
         const billsB = await billsOf();
-        check("その月に回がある定期レッスンの請求ができる（3件以上）。プラン・会場費が未設定の定期は作らず、件数を返す", !r.error && g1?.created >= 3 && g1.created === billsB.length && g1.skipped >= 1, JSON.stringify(g1));
+        check("その月に回がある定期レッスンの請求ができる（3件以上）。会場費が未設定の定期は作らず、件数を返す", !r.error && g1?.created >= 3 && g1.created === billsB.length && g1.skipped >= 1, JSON.stringify(g1));
         const billY = billsB.find((x) => x.course === "__T_Y__");
         check("請求は作った時点の内容を写す（月謝12,000円・会場費3,000円（25%）・プラン月4回・未収・入金日なし）",
           billY?.monthly_fee === 12000 && billY?.venue_fee === 3000 && Number(billY?.venue_rate) === 25 && billY?.plan_count === 4 && billY?.status === "unpaid" && billY?.paid_on === null, JSON.stringify(billY));
@@ -1463,6 +1463,34 @@ if (!has004) {
       }
     }
 
+
+    // ───────── プランなしでも会場費の請求が作られる（migration 023）。名前は __TEST__・2099年だけ ─────────
+    {
+      const d1x = new Date(Date.parse(date + "T00:00:00Z") + 7 * 864e5).toISOString().slice(0, 10);   // 定期のテストの開始日と同じ曜日
+      const mP = d1x.slice(0, 7), monthP = `${mP}-01`;
+      const lfp = { student_name: "__TEST__", course: "__T_P__", teacher: "", room_id: ROOM, weekday: new Date(d1x + "T00:00:00Z").getUTCDay(), start_time: "22:00", end_time: "23:00",
+        plan_count: null, monthly_fee: null, venue_rate: null, venue_fee: 4000, parking: 0, starts_on: d1x };
+      r = await a.rpc("create_lesson", { p_fields: lfp, p_dry_run: false, p_horizon_days: 14 });
+      const okP = !r.error && (r.data ?? []).some((x) => x.ok);
+      const lessonP = (await a.from("lessons").select("id, plan_count, monthly_fee, venue_fee").eq("course", "__T_P__")).data?.[0];
+      check("プランも月謝もなく、会場費（4,000円）だけの定期レッスンを登録できる（DB の制約に当たらない）", okP && lessonP?.plan_count === null && lessonP?.monthly_fee === null && lessonP?.venue_fee === 4000, desc(r));
+      r = await a.rpc("generate_lesson_bills", { p_month: monthP });
+      const billP = ((await a.from("lesson_bills").select("id, plan_count, monthly_fee, venue_fee, status").eq("lesson_id", lessonP?.id).eq("month", monthP)).data ?? [])[0];
+      if (!billP) {
+        console.log("⚠ migration 023 が未実行のため、プランなしの請求のテストはスキップ");
+      } else {
+        check("プランがなくても、会場費さえあれば請求が作られる（プラン null・月謝 null・会場費 4,000円・未収）", billP.plan_count === null && billP.monthly_fee === null && billP.venue_fee === 4000 && billP.status === "unpaid", JSON.stringify(billP));
+        r = await a.rpc("generate_lesson_bills", { p_month: monthP });
+        check("もう一度作っても二重には作らない", !r.error && ((await a.from("lesson_bills").select("id").eq("lesson_id", lessonP.id).eq("month", monthP)).data ?? []).length === 1, desc(r));
+        r = await a.from("lesson_bills").update({ venue_fee: 6000 }).eq("id", billP.id).select("venue_fee");
+        check("月謝がない請求の会場費は、あとから自由に直せる（その月だけ。月謝との比較はしない）", r.data?.[0]?.venue_fee === 6000, desc(r));
+      }
+      // 会場費が未設定の定期は、今までどおり請求を作らない
+      r = await a.rpc("create_lesson", { p_fields: { ...lfp, course: "__T_Q__", start_time: "23:00", end_time: "23:45", venue_fee: null }, p_dry_run: false, p_horizon_days: 14 });
+      const lessonQ = (await a.from("lessons").select("id").eq("course", "__T_Q__")).data?.[0];
+      r = await a.rpc("generate_lesson_bills", { p_month: monthP });
+      check("会場費が未設定の定期レッスンは、請求を作らない（件数に数える）", ((await a.from("lesson_bills").select("id").eq("lesson_id", lessonQ?.id)).data ?? []).length === 0 && r.data?.[0]?.skipped >= 1, JSON.stringify(r.data?.[0]));
+    }
 
     // ───────── メール通知・予約の制限（migration 022）。名前は __TEST__・2099年だけ。設定は最後に必ず元に戻す ─────────
     {

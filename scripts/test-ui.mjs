@@ -670,7 +670,7 @@ async function trackPoint(page, room, time) {
   check("曜日・時間・部屋・講師・コース・プラン・月謝・会場費・駐車場が出る",
     ["山本 花", "毎週金曜", "16:00〜17:00", "L-1", "高山先生", "ピアノ初級", "月4回", "月謝 ¥12,000", "会場費 ¥3,000（25%）", "駐車場 2台"].every((x) => t0.includes(x)), t0);
   const t1 = await text(1);
-  check("移行した定期（プラン・月謝なし）は「未設定」と出る", t1.includes("未設定") && t1.includes("プラン未設定"), t1);
+  check("移行した定期（プラン・月謝なし）は「未設定」と出る", t1.includes("未設定") && t1.includes("プランなし"), t1);
   check("仮押さえを延ばせなかった日があれば知らせる", await page.getByText(/仮押さえを延ばせなかった日が 1件/).count() === 1);
 
   console.log("--- 管理画面：定期レッスンの登録（会場費の連動・1年分の確認）");
@@ -683,7 +683,7 @@ async function trackPoint(page, room, time) {
   check("講師はリストから選ぶ（停止中の「扇」は出ない）", (await dlg.getByLabel("講師", { exact: true }).locator("option").allTextContents()).join(",") === "（選ばない）,高山,三吉,戸嶋");
   await dlg.getByLabel("講師", { exact: true }).selectOption("三吉");
   await checkBtn.click();
-  check("プランを選ばないと進めない", await dlg.getByText("プラン（月2回・3回・4回）を選んでください。").count() === 1);
+  check("プランは任意：選ばなくても進める（プランのエラーは出ない。次に会場費が必要）", await dlg.getByText("プラン（月2回・3回・4回）を選んでください。").count() === 0 && await dlg.getByText("会場費（%か金額）を入力してください。").count() === 1 && ((await dlg.textContent()) ?? "").includes("決めなくてもかまいません（任意）"));
   await dlg.getByLabel("プラン").selectOption("3");
   await checkBtn.click();
   check("会場費がないと進めない（月謝は未入力でもよい）", await dlg.getByText("会場費（%か金額）を入力してください。").count() === 1 && await dlg.getByText("月謝を入力してください。").count() === 0);
@@ -765,7 +765,8 @@ async function trackPoint(page, room, time) {
   await items.nth(1).locator("button").click();
   await page.waitForTimeout(400);
   await dlg.getByRole("button", { name: "保存", exact: true }).click();
-  check("未設定の定期は、プランと会場費を入れるまで保存できない", await dlg.getByText("プラン（月2回・3回・4回）を選んでください。").count() === 1);
+  check("未設定の定期は、会場費を入れるまで保存できない（プランは要らない）", await dlg.getByText("会場費（%か金額）を入力してください。").count() === 1 && await dlg.getByText("プラン（月2回・3回・4回）を選んでください。").count() === 0);
+  check("編集画面に「月謝は空でもよい。会場費だけでも保存できる」と書いてある", ((await dlg.textContent()) ?? "").includes("空でもかまいません。会場費だけでも保存できます"));
   // 月謝は未入力のまま、会場費だけで保存できる。月謝が入っているときは、今までどおり比較する
   await dlg.getByLabel("プラン").selectOption("4");
   await dlg.getByLabel("会場費（円）").fill("3000");
@@ -906,8 +907,20 @@ async function trackPoint(page, room, time) {
   await page.waitForTimeout(600);
   await page.locator('[data-item="4"]').click();
   await page.waitForTimeout(400);
-  check("定期レッスンの回を開くと「この1回を臨時変更…」がある", await dlg.getByTestId("lesson-move").count() === 1 && await dlg.getByText("定期レッスン", { exact: true }).count() >= 1);
-  await dlg.getByRole("button", { name: "この1回を臨時変更…" }).click();
+  check("定期レッスンの回を開くと、一番上に大きな「この1回だけ日時・部屋を変える」がある", await dlg.getByTestId("lesson-move").count() === 1 && await dlg.getByText("定期レッスン", { exact: true }).count() >= 1);
+  const topY = (await dlg.getByRole("button", { name: "この1回だけ日時・部屋を変える" }).boundingBox())?.y ?? 9999, dateY = (await dlg.getByLabel("利用日").boundingBox())?.y ?? 0;
+  check("そのボタンは、日付などの入力欄より上（一番上）にあり、高さ44px以上で押しやすい", topY < dateY && ((await dlg.getByRole("button", { name: "この1回だけ日時・部屋を変える" }).boundingBox())?.height ?? 0) >= 44, `${topY} < ${dateY}`);
+  check("定期レッスンの回では「料金の手動修正」は出ず、「会場費は、その月の請求で直します。」と書いてある。以前入れた手動修正（¥10,000）はそのまま残っていると案内する",
+    await dlg.getByLabel("料金の手動修正（税抜）").count() === 0 && ((await dlg.getByTestId("lesson-fee-note").textContent()) ?? "").includes("会場費は、その月の請求で直します。") && ((await dlg.getByTestId("lesson-fee-note").textContent()) ?? "").includes("¥10,000"));
+  await dlg.getByRole("button", { name: /売上 → 会場費（11月）を開く/ }).click();
+  await page.waitForTimeout(600);
+  check("そのボタンで、売上 → 会場費（定期レッスン）の11月が開く（予約の編集は閉じる）", await page.locator('[role="dialog"]').count() === 0
+    && (await page.getByRole("button", { name: "会場費（定期レッスン）", exact: true }).getAttribute("aria-pressed")) === "true" && ((await page.locator("main").textContent()) ?? "").includes("山本 花"));
+  await page.getByRole("banner").getByRole("button", { name: "予約表", exact: true }).click();
+  await page.waitForTimeout(500);
+  await page.locator('[data-item="4"]').click();
+  await page.waitForTimeout(400);
+  await dlg.getByRole("button", { name: "この1回だけ日時・部屋を変える" }).click();
   await page.waitForTimeout(400);
   check("押すと臨時変更の画面に切り替わる（生徒 12）", await dlg.getByText("臨時変更（この1回だけ）").count() === 1 && await dlg.getByRole("heading", { name: "生徒 12" }).count() === 1);
   await ctx.close();
@@ -1902,6 +1915,39 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   await pullBy("start", 130);
   await pullBy("start", 130);
   check("左端で右へ引っぱると前の日へ戻れる。管理画面は過去の日（11月26日(木)）にも戻れる", (await label()) === "11月26日(木)");
+  await ctx.close();
+}
+
+
+// ───────── 定期レッスン：プランは任意・会場費の請求へ直接移動 ─────────
+{
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  console.log("--- 管理画面：定期レッスンの編集（プランは任意・この月の会場費）");
+  await page.getByRole("button", { name: "定期レッスン", exact: true }).click();
+  await page.waitForTimeout(500);
+  const dlg = page.getByRole("dialog");
+  // プランなし・月謝なし・会場費だけで登録できる
+  await page.getByRole("button", { name: "定期レッスンを登録", exact: true }).click();
+  await page.waitForTimeout(400);
+  await dlg.getByLabel("生徒名（必須）").fill("会場費 だけ");
+  await dlg.getByLabel("会場費（円）").fill("3700");
+  const req = page.waitForRequest((r) => /rpc\/create_lesson/.test(r.url()));
+  await dlg.getByRole("button", { name: "1年分を確認" }).click();
+  const f = (await req).postDataJSON().p_fields;
+  check("プランも月謝も入れず、会場費（3,700円）だけで、1年分の確認に進める（plan_count・monthly_fee は null）", f.plan_count === null && f.monthly_fee === null && f.venue_fee === 3700, JSON.stringify(f));
+  await closeSheet(page);
+  // 編集画面から、その月の会場費の請求へ
+  const items = page.getByRole("list", { name: "定期レッスン一覧" }).locator("li");
+  await items.nth(0).locator("button").click();
+  await page.waitForTimeout(400);
+  check("編集画面に「この月（11月）の会場費を直す」ボタンがある", await dlg.getByRole("button", { name: "この月（11月）の会場費を直す" }).count() === 1);
+  await dlg.getByRole("button", { name: "この月（11月）の会場費を直す" }).click();
+  await page.waitForTimeout(700);
+  check("押すと、売上 → 会場費（定期レッスン）の11月の請求が開く（編集画面は閉じる）", await page.locator('[role="dialog"]').count() === 0
+    && (await page.getByRole("button", { name: "会場費（定期レッスン）", exact: true }).getAttribute("aria-pressed")) === "true" && ((await page.locator("main").textContent()) ?? "").includes("山本 花"));
   await ctx.close();
 }
 

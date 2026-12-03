@@ -41,7 +41,7 @@ export function draftOf(r: ReservationRow): Draft {
 type SeriesRow = { day: string; ok: boolean; reason: string | null; id: number | null };
 const opt = (m: number) => <option key={m} value={m}>{fmtMin(m)}</option>;
 
-export default function BookingEditor({ initial, rooms, others, hoursOf, closedOf, range, onClose, onSaved, onMove }: {
+export default function BookingEditor({ initial, rooms, others, hoursOf, closedOf, range, onClose, onSaved, onMove, onVenueFees }: {
   initial: Draft; rooms: RoomRow[];
   /** 同じ日のほかの予約（重なりの事前チェック用） */
   others: ReservationRow[];
@@ -51,8 +51,12 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
   onClose: () => void; onSaved: (date: string) => void;
   /** 定期レッスンの1回を臨時変更する（日時・部屋を変える）画面を開く */
   onMove?: (t: MoveTarget) => void;
+  /** 売上 → 会場費（定期レッスン）を、その月（YYYY-MM）で開く */
+  onVenueFees?: (month: string) => void;
 }) {
   const [d, setD] = useState<Draft>(initial);
+  // 定期レッスンの回（区分「通常レッスン」）：料金は1回ごとには持たず、会場費はその月の請求で直す
+  const isLessonSession = !!d.lesson_id && d.category === "lesson";
   const [paymentTouched, setPaymentTouched] = useState(!!initial.id);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -204,6 +208,18 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
           {d.lesson_id && <Badge>定期レッスン</Badge>}
         </div>
 
+        {d.lesson_id && d.id && onMove && (
+          <div className="space-y-2" data-testid="lesson-move">
+            {d.moved_from && <Badge>臨時変更（元：{(() => { const m = fromISO(d.moved_from); return `${fmtDate(m.date)} ${fmtMin(m.min)}`; })()}）</Badge>}
+            <Button variant="primary" className="h-12 w-full text-base md:w-auto md:px-6" onClick={() => onMove({
+              id: d.id!, student: d.name, date: d.date, start: d.start, end: d.end, room_id: d.room_id,
+              moved_from: d.moved_from ? (() => { const m = fromISO(d.moved_from!); return { date: m.date, start: m.min, room_id: d.moved_from_room ?? d.room_id }; })() : null })}>
+              この1回だけ日時・部屋を変える
+            </Button>
+            <p className="text-xs text-neutral-500">曜日・時間・部屋はそのままで、この日だけ別の日時・部屋にします。元の枠は一般貸出に開放されます。</p>
+          </div>
+        )}
+
         <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <Field label="利用日" className="col-span-2 md:col-span-1">
             <input type="date" value={d.date} onChange={(e) => e.target.value && set({ date: e.target.value })} className={`${inputCls} tabular-nums`} />
@@ -289,10 +305,25 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
           <Field label="割引（円・税抜）">
             <input type="number" min={0} inputMode="numeric" value={d.discount} onChange={(e) => set({ discount: Number(e.target.value) })} className={`${inputCls} tabular-nums`} />
           </Field>
-          <Field label="料金の手動修正（税抜）" hint="空欄なら自動計算">
-            <input type="number" min={0} inputMode="numeric" value={d.price_override ?? ""}
-              onChange={(e) => set({ price_override: e.target.value === "" ? null : Number(e.target.value) })} className={`${inputCls} tabular-nums`} />
-          </Field>
+          {isLessonSession ? (
+            <div className="col-span-2 space-y-1.5" data-testid="lesson-fee-note">
+              <p className="text-sm font-semibold text-neutral-700">会場費</p>
+              <p className="text-sm">会場費は、その月の請求で直します。</p>
+              {d.price_override != null && (
+                <p className="text-xs text-neutral-500">この回には、以前入れた「料金の手動修正」{yen(d.price_override)}（税抜）が残っています（データはそのまま。売上・会場費の集計には入りません）。</p>
+              )}
+              {onVenueFees && (
+                <Button className="h-11" onClick={() => { const m = d.date.slice(0, 7); onClose(); onVenueFees(m); }}>
+                  売上 → 会場費（{Number(d.date.slice(5, 7))}月）を開く
+                </Button>
+              )}
+            </div>
+          ) : (
+            <Field label="料金の手動修正（税抜）" hint="空欄なら自動計算">
+              <input type="number" min={0} inputMode="numeric" value={d.price_override ?? ""}
+                onChange={(e) => set({ price_override: e.target.value === "" ? null : Number(e.target.value) })} className={`${inputCls} tabular-nums`} />
+            </Field>
+          )}
           {room?.is_hall && (
             <fieldset className="col-span-2 md:col-span-4">
               <legend className="mb-1 text-sm font-semibold text-neutral-700">ホールの追加楽器・設備</legend>
@@ -317,20 +348,10 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
         {d.lesson_id && (
           <div className="space-y-2">
             <Notice tone="info">定期レッスンの1回です。月謝・会場費・駐車場は「定期レッスン」タブで設定します。</Notice>
-            {d.id && onMove && (
-              <div className="flex flex-wrap items-center gap-2" data-testid="lesson-move">
-                {d.moved_from && <Badge>臨時変更（元：{(() => { const m = fromISO(d.moved_from); return `${fmtDate(m.date)} ${fmtMin(m.min)}`; })()}）</Badge>}
-                <Button onClick={() => onMove({
-                  id: d.id!, student: d.name, date: d.date, start: d.start, end: d.end, room_id: d.room_id,
-                  moved_from: d.moved_from ? (() => { const m = fromISO(d.moved_from!); return { date: m.date, start: m.min, room_id: d.moved_from_room ?? d.room_id }; })() : null })}>
-                  この1回を臨時変更…
-                </Button>
-              </div>
-            )}
           </div>
         )}
 
-        <PriceBox quote={quote} category={d.category} discount={d.discount} override={d.price_override} />
+        {!isLessonSession && <PriceBox quote={quote} category={d.category} discount={d.discount} override={d.price_override} />}
 
         {!isNew && (
           <p className="text-xs text-neutral-500 tabular-nums">

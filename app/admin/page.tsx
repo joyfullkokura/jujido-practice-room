@@ -94,6 +94,9 @@ function AdminShell({ email }: { email: string }) {
   const { items: attention, reload: reloadAttention } = useLessonAttention(extended);
   // メールを上限で止めた・送信に失敗した（直近24時間）
   const mail = useMailAlert();
+  // 売上 → 会場費（定期レッスン）を、指定の月で開く（予約の編集・定期レッスンの編集から）
+  const [venueGo, setVenueGo] = useState<{ month: string; n: number } | null>(null);
+  const openVenueFees = (month: string) => { setVenueGo((v) => ({ month, n: (v?.n ?? 0) + 1 })); setTab("sales"); };
   const [settingsSub, setSettingsSub] = useState<"rooms" | "notify">("rooms");
   const reloadRooms = useCallback(async () => {
     const { data } = await fetchAllRooms();
@@ -143,9 +146,9 @@ function AdminShell({ email }: { email: string }) {
             </Notice>
           </div>
         )}
-        {tab === "day" && <DayTab rooms={rooms} staff={email.split("@")[0]} pick={pick} onPickUsed={() => setPick(null)} />}
-        {tab === "lessons" && <LessonsTab rooms={rooms} skipped={skipped} attention={attention} onChanged={reloadAttention} />}
-        {tab === "sales" && <SalesTab rooms={rooms} />}
+        {tab === "day" && <DayTab rooms={rooms} staff={email.split("@")[0]} pick={pick} onPickUsed={() => setPick(null)} onVenueFees={openVenueFees} />}
+        {tab === "lessons" && <LessonsTab rooms={rooms} skipped={skipped} attention={attention} onChanged={reloadAttention} onVenueFees={openVenueFees} />}
+        {tab === "sales" && <SalesTab key={venueGo?.n ?? 0} rooms={rooms} initialVenueMonth={venueGo?.month} />}
         {tab === "dashboard" && <DashboardTab rooms={rooms} />}
         {tab === "report" && <ReportTab rooms={rooms} />}
         {tab === "search" && <SearchTab rooms={rooms} onBook={(p) => { setPick(p); setTab("day"); }} />}

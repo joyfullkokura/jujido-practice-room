@@ -16,8 +16,10 @@ import { Button, Notice, inputCls } from "@/components/ui";
 import type { SearchPick } from "@/components/admin/SearchTab";
 
 
-export default function DayTab({ rooms, staff, pick, onPickUsed }: {
+export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: {
   rooms: RoomRow[]; staff: string;
+  /** 売上 → 会場費（定期レッスン）を、その月（YYYY-MM）で開く */
+  onVenueFees?: (month: string) => void;
   /** 空き教室検索から「予約へ」で来たとき：その日を開いて一般貸出の新規予約フォームを出す */
   pick?: SearchPick | null; onPickUsed?: () => void;
 }) {
@@ -190,7 +192,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed }: {
       {infoRoom != null && rooms.find((r) => r.id === infoRoom) && <RoomInfoSheet room={rooms.find((r) => r.id === infoRoom)!} onClose={() => setInfoRoom(null)} />}
       {editing && (
         <BookingEditor initial={editing} rooms={rooms} others={rows} hoursOf={hoursOf} closedOf={closedOf} range={range}
-          onClose={() => setEditing(null)} onMove={(t) => { setEditing(null); setMoving(t); }}
+          onClose={() => setEditing(null)} onMove={(t) => { setEditing(null); setMoving(t); }} onVenueFees={onVenueFees}
           onSaved={(d) => { setEditing(null); setDate(d); setReloadKey((k) => k + 1); }} />
       )}
       {visitUi && (
