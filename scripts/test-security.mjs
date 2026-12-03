@@ -1468,11 +1468,11 @@ if (!has004) {
     {
       const d1x = new Date(Date.parse(date + "T00:00:00Z") + 7 * 864e5).toISOString().slice(0, 10);   // 定期のテストの開始日と同じ曜日
       const mP = d1x.slice(0, 7), monthP = `${mP}-01`;
-      const lfp = { student_name: "__TEST__", course: "__T_P__", teacher: "", room_id: ROOM, weekday: new Date(d1x + "T00:00:00Z").getUTCDay(), start_time: "22:00", end_time: "23:00",
+      const lfp = { student_name: "__TEST__", course: "__T_NP__", teacher: "", room_id: ROOM, weekday: new Date(d1x + "T00:00:00Z").getUTCDay(), start_time: "22:00", end_time: "23:00",
         plan_count: null, monthly_fee: null, venue_rate: null, venue_fee: 4000, parking: 0, starts_on: d1x };
       r = await a.rpc("create_lesson", { p_fields: lfp, p_dry_run: false, p_horizon_days: 14 });
       const okP = !r.error && (r.data ?? []).some((x) => x.ok);
-      const lessonP = (await a.from("lessons").select("id, plan_count, monthly_fee, venue_fee").eq("course", "__T_P__")).data?.[0];
+      const lessonP = (await a.from("lessons").select("id, plan_count, monthly_fee, venue_fee").eq("course", "__T_NP__")).data?.[0];
       check("プランも月謝もなく、会場費（4,000円）だけの定期レッスンを登録できる（DB の制約に当たらない）", okP && lessonP?.plan_count === null && lessonP?.monthly_fee === null && lessonP?.venue_fee === 4000, desc(r));
       r = await a.rpc("generate_lesson_bills", { p_month: monthP });
       const billP = ((await a.from("lesson_bills").select("id, plan_count, monthly_fee, venue_fee, status").eq("lesson_id", lessonP?.id).eq("month", monthP)).data ?? [])[0];
@@ -1486,8 +1486,8 @@ if (!has004) {
         check("月謝がない請求の会場費は、あとから自由に直せる（その月だけ。月謝との比較はしない）", r.data?.[0]?.venue_fee === 6000, desc(r));
       }
       // 会場費が未設定の定期は、今までどおり請求を作らない
-      r = await a.rpc("create_lesson", { p_fields: { ...lfp, course: "__T_Q__", start_time: "23:00", end_time: "23:45", venue_fee: null }, p_dry_run: false, p_horizon_days: 14 });
-      const lessonQ = (await a.from("lessons").select("id").eq("course", "__T_Q__")).data?.[0];
+      r = await a.rpc("create_lesson", { p_fields: { ...lfp, course: "__T_NQ__", start_time: "23:00", end_time: "23:45", venue_fee: null }, p_dry_run: false, p_horizon_days: 14 });
+      const lessonQ = (await a.from("lessons").select("id").eq("course", "__T_NQ__")).data?.[0];
       r = await a.rpc("generate_lesson_bills", { p_month: monthP });
       check("会場費が未設定の定期レッスンは、請求を作らない（件数に数える）", ((await a.from("lesson_bills").select("id").eq("lesson_id", lessonQ?.id)).data ?? []).length === 0 && r.data?.[0]?.skipped >= 1, JSON.stringify(r.data?.[0]));
     }
