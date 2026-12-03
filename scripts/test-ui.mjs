@@ -2,6 +2,7 @@
 //   npm run dev を起動した状態で: node scripts/test-ui.mjs [URL]
 import { chromium, devices } from "playwright";
 import { openAdmin, SHOP, mockPhotos, mockMail, OB, RESERVATIONS } from "./mock-admin.mjs";
+import { LINE_ADD_URL, lineHref, perPerson } from "../lib/shop.ts";
 
 const url = process.argv[2] ?? "http://localhost:3000";
 const DAY = "2026-11-27";
@@ -2166,6 +2167,67 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   await page.mouse.move(from.x + 300 * (20 / 15), rb.y + rb.height / 2, { steps: 10 }); await page.mouse.up();
   await page.waitForTimeout(500);
   check("手動修正が入っているときは、「料金は手動修正のままです（税込 ¥1,100）。」と出る（料金の前後は出さない）", ((await page.getByTestId("move-price").textContent()) ?? "").includes("料金は手動修正のままです（税込 ¥1,100）。") && !((await page.getByTestId("move-price").textContent()) ?? "").includes("→"));
+  await ctx.close();
+}
+
+
+// ───────── 連絡先の名前・公式LINEの案内・1人あたりの料金 ─────────
+{
+  console.log("--- 部品：LINE のリンク・1人あたりの料金");
+  check("LINE の URL は、1か所の定数（https://line.me/R/ti/p/@193zuazn）", LINE_ADD_URL === "https://line.me/R/ti/p/@193zuazn" && lineHref(LINE_ADD_URL) === LINE_ADD_URL);
+  check("URL が空・空白・https でないときは、案内を出さない（null）", lineHref("") === null && lineHref("   ") === null && lineHref(null) === null && lineHref(undefined) === null && lineHref("http://line.me/x") === null && lineHref("line.me/x") === null);
+  check("1人あたりは、税込の合計を人数で割って切り上げる：1,210÷2＝605（割り切れる）・1,430÷4＝357.5→358（端数あり）",
+    JSON.stringify(perPerson(1210, 2)) === '{"amount":605,"exact":true}' && JSON.stringify(perPerson(1430, 4)) === '{"amount":358,"exact":false}' && perPerson(1000, 3)?.amount === 334);
+  check("1人（以下）や、人数が数でないときは出さない", perPerson(1210, 1) === null && perPerson(1210, 0) === null && perPerson(1210, NaN) === null);
+}
+{
+  const { ctx, page } = await open({ ...devices["iPhone 13"], defaultBrowserType: undefined });
+  console.log("--- 一般の画面（スマホ）：連絡先の名前・1人あたり・公式LINE");
+  const dlg = page.getByRole("dialog");
+  check("ページの一番下に、小さく「公式LINE 友だち追加」のリンクがある（新しいタブで開く・rel=noopener noreferrer）",
+    (await page.getByTestId("line-footer").textContent())?.trim() === "公式LINE 友だち追加" && (await page.getByTestId("line-footer").getAttribute("href")) === "https://line.me/R/ti/p/@193zuazn"
+    && (await page.getByTestId("line-footer").getAttribute("target")) === "_blank" && (await page.getByTestId("line-footer").getAttribute("rel")) === "noopener noreferrer");
+  const p = await pubPoint(page, 1, "14:00");
+  await page.mouse.click(p.x, p.y);
+  await page.waitForTimeout(400);
+  check("連絡先の欄の名前は「連絡先（電話番号 または LINEの名前）」で、任意。説明文は今のまま", ((await dlg.locator('label:has(input[autocomplete="tel"]) > span').first().textContent()) ?? "").includes("連絡先（電話番号 または LINEの名前）")
+    && ((await dlg.locator("#contact-hint").textContent()) ?? "").trim() === "電話番号、または、お店の公式LINEの友だちになっている場合はLINEの名前（任意）。取り消しなどのご連絡に使います。お店の人だけが見られます。");
+  check("1人のときは、「1人あたり」は出ない（総額だけ）", await dlg.getByTestId("per-person").count() === 0 && ((await dlg.getByTestId("public-price").textContent()) ?? "").includes("¥1,100"));
+  await dlg.getByLabel("人数").selectOption("2");
+  await page.waitForTimeout(500);
+  check("2人（1時間・総額 ¥1,210）：「1人あたり ¥605（税込）」。割り切れるので「約」は付かない。総額は今までどおり", ((await dlg.getByTestId("per-person").textContent()) ?? "").trim() === "1人あたり ¥605（税込）" && ((await dlg.getByTestId("public-price").textContent()) ?? "").includes("¥1,210"), (await dlg.getByTestId("per-person").textContent().catch(() => "")) ?? "");
+  await dlg.getByLabel("人数").selectOption("4");
+  await page.waitForTimeout(500);
+  check("4人（総額 ¥1,430）：割り切れないので「1人あたり約 ¥358（税込・端数は切り上げ）」", ((await dlg.getByTestId("per-person").textContent()) ?? "").trim() === "1人あたり約 ¥358（税込・端数は切り上げ）", (await dlg.getByTestId("per-person").textContent()) ?? "");
+  await dlg.getByPlaceholder("十字 太郎").fill("テスト 花子");
+  await dlg.getByRole("button", { name: /で予約する/ }).click();
+  await page.waitForTimeout(500);
+  const dt = (await dlg.textContent()) ?? "";
+  check("完了画面にも「1人あたり」が出る（約 ¥358）", dt.includes("1人あたり") && dt.includes("約 ¥358（税込・端数は切り上げ）") && dt.includes("料金¥1,430（税込）"), dt.slice(0, 160));
+  check("完了画面に「公式LINEの友だちになっておくと、キャンセルなどのご連絡がLINEで届きます」と「友だち追加」ボタンが出る（新しいタブ・rel=noopener noreferrer）",
+    ((await dlg.getByTestId("line-invite").textContent()) ?? "").includes("公式LINEの友だちになっておくと、キャンセルなどのご連絡がLINEで届きます")
+    && (await dlg.getByTestId("line-add").textContent())?.trim() === "友だち追加" && (await dlg.getByTestId("line-add").getAttribute("href")) === "https://line.me/R/ti/p/@193zuazn"
+    && (await dlg.getByTestId("line-add").getAttribute("target")) === "_blank" && (await dlg.getByTestId("line-add").getAttribute("rel")) === "noopener noreferrer");
+  check("完了画面でも、画面が横にはみ出さない（LINE の案内を足しても）", !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)));
+  await ctx.close();
+}
+{
+  // ホール（人数で料金が変わらない）：1人あたりは出さない
+  const { ctx, page } = await open({ viewport: { width: 1366, height: 900 } });
+  await page.route(/\/rest\/v1\/rooms/, (r) => r.fulfill({ json: ROOMS.map((x) => ({ ...x, is_hall: true })) }));
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForTimeout(400);
+  const p = await pubPoint(page, 1, "14:00");
+  await page.mouse.click(p.x, p.y);
+  await page.waitForTimeout(400);
+  const dlg = page.getByRole("dialog");
+  await dlg.getByLabel("人数").selectOption("3");
+  await page.waitForTimeout(500);
+  check("ホールなど、人数で料金が変わらない部屋では、2人以上でも「1人あたり」は出ない（総額は出る）", await dlg.getByTestId("per-person").count() === 0 && await dlg.getByTestId("public-price").count() === 1);
+  await dlg.getByPlaceholder("十字 太郎").fill("ホール 利用");
+  await dlg.getByRole("button", { name: /で予約する/ }).click();
+  await page.waitForTimeout(500);
+  check("ホールの完了画面にも「1人あたり」は出ない", !((await dlg.textContent()) ?? "").includes("1人あたり"));
   await ctx.close();
 }
 

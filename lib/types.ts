@@ -9,6 +9,8 @@ export type Room = {
   capacity: number | null; description: string | null; sort_order: number;
   /** 常設楽器（migration 005 以降） */
   instruments?: string | null;
+  /** ホール（人数で料金が変わらない） */
+  is_hall?: boolean | null;
 };
 
 /** 予約済みの時間帯（booked_slots から。個人情報なし） */

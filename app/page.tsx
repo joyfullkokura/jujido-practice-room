@@ -12,6 +12,7 @@ import { PARKING_BUSY_MSG, PARKING_LINE_MSG, bufferSpans, parkingBusySpans, type
 import { fmtMin } from "@/lib/types";
 import { GuideSheet, RoomInfoSheet } from "@/components/PhotoViewer";
 import { fetchGuidePhotos } from "@/lib/photos";
+import { LINE_ADD_URL, lineHref } from "@/lib/shop";
 
 /** 一般の人に見せる予約済みの色（区分では色分けしない） */
 const BOOKED = "#737373";
@@ -39,7 +40,7 @@ export default function Home() {
 
   // 部屋の一覧（公開中のものだけが返る）
   useEffect(() => {
-    supabase.from("rooms").select("id, name, color, capacity, description, sort_order, instruments")
+    supabase.from("rooms").select("id, name, color, capacity, description, sort_order, instruments, is_hall")
       .order("sort_order").order("id")
       .then(({ data, error }) => {
         if (error) return setLoadError(true);
@@ -164,6 +165,12 @@ export default function Home() {
           onPick={(roomId, s) => setPicked({ roomId, date, ...s })} />
         <Legend />
       </main>
+
+      {lineHref(LINE_ADD_URL) && (
+        <footer className="mx-auto max-w-6xl px-4 pb-10 text-xs text-neutral-500 md:px-8">
+          <a href={lineHref(LINE_ADD_URL)!} target="_blank" rel="noopener noreferrer" data-testid="line-footer" className="underline underline-offset-4">公式LINE 友だち追加</a>
+        </footer>
+      )}
 
       {picked && pickedRoom && (
         <BookingSheet

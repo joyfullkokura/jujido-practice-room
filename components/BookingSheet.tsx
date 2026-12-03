@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { clearRemembered, loadRemembered, saveRemembered } from "@/lib/remember";
+import { LINE_ADD_URL, lineHref, perPerson } from "@/lib/shop";
 import { fmtDate, toISO } from "@/lib/date";
 import { fmtLen, fmtMin, type Room, type Selection } from "@/lib/types";
 import { STEP, endOptions, maxEnd, moveStart, startOptions, type Busy } from "@/lib/slots";
@@ -112,7 +113,18 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
             <Row k="部屋" v={done.room.name} />
             <Row k="人数" v={`${done.people}人`} />
             {done.price != null && <Row k="料金" v={`${yen(done.price)}（税込）`} />}
+            {done.price != null && !done.room.is_hall && (() => {
+              const pp = perPerson(done.price, done.people);
+              return pp && <Row k="1人あたり" v={`${pp.exact ? "" : "約 "}${yen(pp.amount)}（税込${pp.exact ? "" : "・端数は切り上げ"}）`} />;
+            })()}
           </dl>
+          {lineHref(LINE_ADD_URL) && (
+            <div className="mt-5 border border-neutral-200 p-4" data-testid="line-invite">
+              <p className="text-[15px] leading-relaxed">公式LINEの友だちになっておくと、キャンセルなどのご連絡がLINEで届きます</p>
+              <a href={lineHref(LINE_ADD_URL)!} target="_blank" rel="noopener noreferrer" data-testid="line-add"
+                className="mt-3 flex h-12 w-full items-center justify-center rounded-sm border border-accent bg-accent text-base font-semibold text-white active:bg-[#2647a8]">友だち追加</a>
+            </div>
+          )}
           <button onClick={onClose} className="mt-6 h-12 w-full rounded-sm border border-neutral-300 text-base font-semibold text-neutral-800 active:bg-neutral-100">
             閉じる
           </button>
@@ -171,7 +183,7 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
               className={input} placeholder="十字 太郎" />
           </label>
           <label className="mt-4 block">
-            <span className={labelCls}>連絡先<span className="ml-1 text-xs font-normal text-neutral-500">任意</span></span>
+            <span className={labelCls}>連絡先（電話番号 または LINEの名前）<span className="ml-1 text-xs font-normal text-neutral-500">任意</span></span>
             <input value={contact} onChange={(e) => setContact(e.target.value)} maxLength={100} autoComplete="tel" inputMode="text"
               className={input} placeholder="090-1234-5678 または LINE の名前" aria-describedby="contact-hint" />
             <span id="contact-hint" className="mt-1 block text-xs text-neutral-500">電話番号、または、お店の公式LINEの友だちになっている場合はLINEの名前（任意）。取り消しなどのご連絡に使います。お店の人だけが見られます。</span>
@@ -193,6 +205,14 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
               <span className="text-xl font-bold tabular-nums">{yen(price)}</span>
             </p>
           )}
+          {price != null && !room.is_hall && (() => {
+            const pp = perPerson(price, people);
+            return pp && (
+              <p className="mt-1.5 text-right text-sm tabular-nums text-neutral-700" data-testid="per-person">
+                1人あたり{pp.exact ? " " : "約 "}<b>{yen(pp.amount)}</b>（税込{pp.exact ? "" : "・端数は切り上げ"}）
+              </p>
+            );
+          })()}
 
           {parkingBusy && (
             <p data-testid="parking-msg" className={`mt-4 border-l-2 px-3 py-2 text-[15px] ${touchesBusy(parkingBusy, start, end)
@@ -250,7 +270,7 @@ const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
 function Row({ k, v }: { k: string; v: string }) {
   return (
     <div className="flex py-3">
-      <dt className="w-16 shrink-0 text-sm text-neutral-500">{k}</dt>
+      <dt className="w-20 shrink-0 text-sm text-neutral-500">{k}</dt>
       <dd className="font-medium tabular-nums">{v}</dd>
     </div>
   );
