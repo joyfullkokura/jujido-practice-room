@@ -32,7 +32,7 @@ const PX = QW / 15;       // 1分あたり
  * 空いているところをクリック（タップ）で範囲を選ぶ。PC はマウスでドラッグもできる。
  * 予約ブロックは onItem があれば押せる（管理画面は編集、一般の画面は押せない）。
  */
-export default function Timeline({ rows, range, hours, now, selection, onPick, onItem, onRoomTap, rules, scrollTo, topRow, pullNext, pullPrev }: {
+export default function Timeline({ rows, range, hours, now, selection, onPick, onItem, onRoomTap, rules, scrollTo, topRow, pullNext, pullPrev, dragMove }: {
   rows: TLRow[];
   range: { open: number; close: number };
   /** その日の営業時間（外側は灰色。管理者は営業時間外も登録できる）。null は休業日 */
@@ -50,6 +50,15 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
    */
   pullNext?: { label: string; toast: string; onGo: () => void };
   pullPrev?: { label: string; toast: string; onGo: () => void };
+  /**
+   * パソコンのマウスで予約ブロックをつかんで、別の部屋・時間（15分刻み）へ動かす（タッチでは動かない）。
+   * 8px 以上動かすまでは、ふつうのクリック。置く前に invalid が true の場所は赤い影になる（最終の判定は呼び出し側＝サーバー）。Esc でキャンセル
+   */
+  dragMove?: {
+    canMove: (id: number) => boolean;
+    invalid: (id: number, roomId: number, span: Span) => boolean;
+    onDrop: (id: number, roomId: number, span: Span) => void;
+  };
   rules?: PickRules;
   /** key が変わったとき（日付を変えたときなど）、minute の少し手前まで横スクロールする */
   scrollTo?: { key: string; minute: number };
@@ -79,6 +88,57 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
   const boxRef = useRef<HTMLDivElement>(null);
   const [pull, setPull] = useState<{ dir: "next" | "prev"; shown: number; ready: boolean } | null>(null);   // 引っぱっている途中の表示
   const [slide, setSlide] = useState<"next" | "prev" | null>(null);   // 切り替えたときのスライド
+  // 予約ブロックの移動（マウス）
+  const [mv, setMv] = useState<{ id: number; roomId: number; span: Span; bad: boolean } | null>(null);
+  const dmRef = useRef(dragMove);
+  dmRef.current = dragMove;
+  const suppressClick = useRef(false);
+  const startMove = (row: TLRow, it: TLItem) => (e: React.PointerEvent) => {
+    const dm = dmRef.current, box = boxRef.current;
+    if (!dm || !box || e.pointerType !== "mouse" || e.button !== 0 || !dm.canMove(it.id)) return;   // マウスだけ。タッチでは何も変えない
+    const sx = e.clientX, sy = e.clientY, sl = box.scrollLeft, dur = it.end - it.start;
+    let dragging = false, dead = false;
+    const prevSelect = document.body.style.userSelect;
+    const target = (ev: PointerEvent) => {
+      const tracks = [...box.querySelectorAll<HTMLElement>("[data-track]")].map((t) => ({ id: Number(t.dataset.track), b: t.getBoundingClientRect() }));
+      let roomId = row.id;
+      if (tracks.length) {
+        const hit = tracks.find((t) => ev.clientY >= t.b.top && ev.clientY < t.b.bottom);
+        roomId = hit ? hit.id : ev.clientY < tracks[0].b.top ? tracks[0].id : tracks[tracks.length - 1].id;
+      }
+      // 横：動かした分を15分単位に。日をまたがない（0:00〜24:00 の中、見えている範囲の中）
+      const dmin = (ev.clientX - sx + (box.scrollLeft - sl)) / PX;
+      const lo = Math.min(open, it.start), hi = Math.max(close - dur, it.start);
+      const start = Math.max(lo, Math.min(hi, it.start + Math.round(dmin / 15) * 15));
+      return { roomId, span: { start, end: start + dur } };
+    };
+    const move = (ev: PointerEvent) => {
+      if (dead) return;
+      if (!dragging) {
+        if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 8) return;   // 8px までは、ふつうのクリック
+        dragging = true;
+        document.body.style.userSelect = "none";
+      }
+      const t = target(ev);
+      setMv({ id: it.id, ...t, bad: !!dmRef.current?.invalid(it.id, t.roomId, t.span) });
+    };
+    const key = (ev: KeyboardEvent) => { if (ev.key === "Escape") { dead = true; setMv(null); ev.preventDefault(); } };
+    const finish = (ev: PointerEvent, cancel: boolean) => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancelEv); window.removeEventListener("keydown", key, true);
+      document.body.style.userSelect = prevSelect;
+      if (dragging || dead) { suppressClick.current = true; setTimeout(() => { suppressClick.current = false; }, 0); }   // 動かしたあとは、予約を開かない
+      setMv(null);
+      if (dragging && !dead && !cancel) {
+        const t = target(ev);
+        if (t.roomId !== row.id || t.span.start !== it.start) dmRef.current?.onDrop(it.id, t.roomId, t.span);
+      }
+    };
+    const up = (ev: PointerEvent) => finish(ev, false);
+    const cancelEv = (ev: PointerEvent) => finish(ev, true);
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancelEv); window.addEventListener("keydown", key, true);
+  };
   const [toast, setToast] = useState<string | null>(null);            // 切り替えた直後に上に出す日付
   const pullRef = useRef({ next: pullNext, prev: pullPrev });
   pullRef.current = { next: pullNext, prev: pullPrev };
@@ -271,9 +331,10 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
                 if (r <= l) return null;
                 const Tag = onItem ? "button" : "div";
                 return (
-                  <Tag key={it.id} type={onItem ? "button" : undefined} data-item={it.id} onClick={onItem ? () => onItem(it.id) : undefined}
+                  <Tag key={it.id} type={onItem ? "button" : undefined} data-item={it.id} onClick={onItem ? () => { if (suppressClick.current) return; onItem(it.id); } : undefined}
+                    onPointerDown={dragMove && dragMove.canMove(it.id) ? startMove(row, it) : undefined} data-movable={dragMove?.canMove(it.id) || undefined}
                     title={`${fmtMin(it.start)}〜${fmtMin(it.end)} ${it.title}`}
-                    className={`absolute inset-y-1 overflow-clip rounded-xs border-l-[3px] px-1.5 text-left text-[11px] leading-tight ${it.tentative ? "border-dashed" : ""}`}
+                    className={`absolute inset-y-1 overflow-clip rounded-xs border-l-[3px] px-1.5 text-left text-[11px] leading-tight ${it.tentative ? "border-dashed" : ""} ${mv?.id === it.id ? "opacity-40" : dragMove?.canMove(it.id) ? "cursor-grab" : ""}`}
                     style={{
                       left: (l - open) * PX + 1, width: (r - l) * PX - 2,
                       borderColor: it.color,
@@ -290,6 +351,13 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
                   </Tag>
                 );
               })}
+              {mv && mv.roomId === row.id && (
+                <div data-testid="move-ghost" data-bad={mv.bad || undefined} aria-hidden
+                  className={`pointer-events-none absolute inset-y-1 z-10 rounded-xs border-2 px-1 text-[11px] font-semibold tabular-nums ${mv.bad ? "border-red-600 bg-red-200/70 text-red-800" : "border-accent bg-accent-soft/80 text-accent"}`}
+                  style={{ left: (mv.span.start - open) * PX, width: (mv.span.end - mv.span.start) * PX }}>
+                  {fmtMin(mv.span.start)}-{fmtMin(mv.span.end)}{mv.bad ? " 置けない可能性" : ""}
+                </div>
+              )}
               {shown?.roomId === row.id && (
                 <div data-testid="tl-preview" className="pointer-events-none absolute inset-y-1 z-10 rounded-xs border-2 border-accent bg-accent-soft/70 px-1 text-[11px] font-semibold text-accent tabular-nums"
                   style={{ left: (shown.span.start - open) * PX, width: (shown.span.end - shown.span.start) * PX }}>

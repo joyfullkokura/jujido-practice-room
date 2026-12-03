@@ -1951,6 +1951,128 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   await ctx.close();
 }
 
+
+// ───────── 予約ブロックをマウスで動かして、定期レッスンの1回を臨時変更する ─────────
+{
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  const moves = [];
+  page.on("request", (r) => { if (/rpc\/(move|unmove)_lesson_session/.test(r.url())) moves.push({ name: /rpc\/(\w+)/.exec(r.url())[1], body: r.postDataJSON() }); });
+  await openAdmin(page, url);
+  console.log("--- 管理画面（PC）：マウスで動かして臨時変更");
+  const center = async (sel) => { const b = await page.locator(sel).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+  const rowY = async (room) => { const b = await page.locator(`[data-track="${room}"]`).boundingBox(); return b.y + b.height / 2; };
+  const PXM = 20 / 15;
+  const drag = async (from, to, { hold = false } = {}) => {
+    await page.mouse.move(from.x, from.y); await page.mouse.down();
+    await page.mouse.move(from.x + 12, from.y, { steps: 2 });
+    await page.mouse.move(to.x, to.y, { steps: 10 });
+    if (!hold) { await page.mouse.up(); await page.waitForTimeout(400); }
+  };
+  const ghost = page.getByTestId("move-ghost");
+  const dlg = page.getByRole("dialog");
+  check("動かせるのは、定期レッスンの回（区分「通常レッスン」で定期に紐づく・実施済みでない）だけ",
+    await page.locator('[data-item="4"][data-movable]').count() === 1 && await page.locator('[data-item="5"][data-movable]').count() === 0
+    && await page.locator('[data-item="6"][data-movable]').count() === 0 && await page.locator('[data-item="1"][data-movable]').count() === 0);
+
+  // 8px 未満は、ふつうのクリック（予約を開く）
+  let c4 = await center('[data-item="4"]');
+  await page.mouse.move(c4.x, c4.y); await page.mouse.down(); await page.mouse.move(c4.x + 5, c4.y + 2); await page.mouse.up();
+  await page.waitForTimeout(400);
+  check("8px 未満の動きは、ふつうのクリックとして、予約の編集が開く（動かさない）", await dlg.count() === 1 && await ghost.count() === 0 && moves.length === 0);
+  await closeSheet(page);
+
+  // 動かせない回（実施済み）は、つかんでも何も起きない
+  const c5 = await center('[data-item="5"]');
+  await page.mouse.move(c5.x, c5.y); await page.mouse.down(); await page.mouse.move(c5.x + 120, c5.y + 80, { steps: 8 });
+  check("実施済みの回は、ドラッグしても影が出ない", await ghost.count() === 0);
+  await page.mouse.up(); await page.waitForTimeout(300);
+  await closeSheet(page);
+
+  // L-1 の 16:00〜17:00 を、ホールの 18:00〜19:00 へ（置ける場所）
+  c4 = await center('[data-item="4"]');
+  const toHall = { x: c4.x + 120 * PXM, y: await rowY(5) };
+  await drag(c4, toHall, { hold: true });
+  const gt = (await ghost.textContent()) ?? "";
+  check("ドラッグ中、移動先（ホール）に、15分刻みの影（18:00-19:00）が出る。置ける場所なので赤くない。元の予約は薄くなる",
+    await page.locator('[data-track="5"] [data-testid="move-ghost"]').count() === 1 && gt.includes("18:00-19:00") && (await ghost.getAttribute("data-bad")) === null
+    && Number(await page.locator('[data-item="4"]').evaluate((el) => getComputedStyle(el).opacity)) < 0.6, gt);
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  const ct = (await page.getByTestId("move-confirm").textContent()) ?? "";
+  check("離すと確認が出る（予約の編集は開かない）：「生徒 12のレッスンを、11月27日（金） 16:00〜17:00 L-1 から、18:00〜19:00 ホール に変更しますか？元の枠は一般貸出に開放されます。」",
+    ct.includes("生徒 12のレッスンを、11月27日（金） 16:00〜17:00 L-1 から、18:00〜19:00 ホール に変更しますか？元の枠は一般貸出に開放されます。")
+    && await dlg.getByRole("button", { name: "変更する" }).count() === 1 && await dlg.getByRole("button", { name: "やめる" }).count() === 1 && await ghost.count() === 0, ct);
+  await dlg.getByRole("button", { name: "やめる" }).click();
+  await page.waitForTimeout(400);
+  check("「やめる」で元のまま（影も確認も消え、サーバーには何も送らない）", await dlg.count() === 0 && moves.length === 0);
+
+  // 変更する → move_lesson_session
+  c4 = await center('[data-item="4"]');
+  await drag(c4, { x: c4.x + 120 * PXM, y: await rowY(5) });
+  await dlg.getByRole("button", { name: "変更する" }).click();
+  await page.waitForTimeout(500);
+  const mv = moves.find((x) => x.name === "move_lesson_session");
+  check("「変更する」で move_lesson_session が呼ばれる（予約4・18:00〜19:00・ホール）", !!mv && mv.body.p_reservation === 4 && mv.body.p_start === t("18:00") && mv.body.p_end === t("19:00") && mv.body.p_room === 5, JSON.stringify(mv?.body));
+  const un = page.getByTestId("move-undo");
+  check("変更したあと、「元に戻す」が出る", await un.count() === 1 && ((await un.textContent()) ?? "").includes("元に戻す"));
+  await un.getByRole("button", { name: "元に戻す" }).click();
+  await page.waitForTimeout(400);
+  const ub = moves.find((x) => x.name === "unmove_lesson_session");
+  check("「元に戻す」で unmove_lesson_session が呼ばれる（予約4）。表示は消える", !!ub && ub.body.p_reservation === 4 && await un.count() === 0, JSON.stringify(ub?.body));
+  // 「元に戻す」は数秒で消える
+  c4 = await center('[data-item="4"]');
+  await drag(c4, { x: c4.x + 60 * PXM, y: c4.y });
+  await dlg.getByRole("button", { name: "変更する" }).click();
+  await page.waitForTimeout(500);
+  check("もう一度変更すると「元に戻す」が出て、数秒（8秒）たつと消える", await un.count() === 1 && await (async () => { await page.waitForTimeout(8300); return await un.count() === 0; })());
+
+  // 置けない場所は赤い：ほかの予約（練習室A 17:15〜18:45）・予約不可（20:00〜21:00）
+  c4 = await center('[data-item="4"]');
+  await drag(c4, { x: c4.x + 75 * PXM, y: await rowY(1) }, { hold: true });
+  check("ほかの予約（練習室A 17:15〜18:45）に重なる場所は、影が赤くなる（置けない可能性）", (await ghost.getAttribute("data-bad")) === "true" && ((await ghost.textContent()) ?? "").includes("置けない可能性"));
+  await page.mouse.move(c4.x + 240 * PXM, await rowY(5), { steps: 8 });
+  check("予約不可の時間（20:00〜）にかかる場所も、赤くなる", (await ghost.getAttribute("data-bad")) === "true", (await ghost.textContent()) ?? "");
+  await page.mouse.move(c4.x + 120 * PXM, await rowY(5), { steps: 8 });
+  check("置ける場所に戻すと、赤が消える", (await ghost.getAttribute("data-bad")) === null);
+  // Esc でキャンセル
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  check("Esc でドラッグをキャンセルできる（影が消え、確認も予約の編集も出ない。サーバーには送らない）", await ghost.count() === 0 && await dlg.count() === 0 && moves.filter((x) => x.name === "move_lesson_session").length === 2);
+  // 赤い場所に置いても、確認は出る（最終の判定はサーバー）。サーバーが断ったら、理由が出る
+  await page.route(/\/rest\/v1\/rpc\/move_lesson_session/, (r) => r.fulfill({ status: 409, json: { code: "23P01", message: "conflicting key value violates exclusion constraint" } }));
+  await drag(c4, { x: c4.x + 75 * PXM, y: await rowY(1) });
+  check("赤い場所に置いても確認が出て、「サーバーが最終の判定をします」と書いてある", ((await page.getByTestId("move-confirm").textContent()) ?? "").includes("サーバーが最終の判定をします"));
+  await dlg.getByRole("button", { name: "変更する" }).click();
+  await page.waitForTimeout(500);
+  check("サーバーが断ったときは、画面に理由が出る（確認は閉じ、「元に戻す」は出ない）", await dlg.count() === 0 && await page.getByTestId("move-undo").count() === 0 && ((await page.locator("main").textContent()) ?? "").match(/重複|ほかの予約|入っています/) !== null);
+  await ctx.close();
+}
+{
+  // タッチ（スマホ・タブレット）では、予約ブロックを動かさない（今の臨時変更ボタンのまま）
+  const ctx = await browser.newContext({ ...devices["iPad (gen 7)"], defaultBrowserType: undefined, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  let n = 0;
+  page.on("request", (r) => { if (/rpc\/move_lesson_session/.test(r.url())) n++; });
+  await openAdmin(page, url);
+  console.log("--- 管理画面（タブレット）：タッチでは動かさない");
+  const cdp = await ctx.newCDPSession(page);
+  const touch = (type, pt) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: pt.x, y: pt.y }] });
+  await page.locator('[data-item="4"]').scrollIntoViewIfNeeded();
+  const b = await page.locator('[data-item="4"]').boundingBox();
+  const from = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  await touch("touchStart", from);
+  for (let i = 1; i <= 10; i++) { await touch("touchMove", { x: from.x - i * 8, y: from.y + i * 6 }); await page.waitForTimeout(16); }
+  check("タッチでなぞっている間、移動先の影は出ない", await page.getByTestId("move-ghost").count() === 0);
+  await touch("touchEnd");
+  await page.waitForTimeout(500);
+  check("タッチでは、確認も出ず、move_lesson_session も呼ばれない", await page.getByTestId("move-confirm").count() === 0 && n === 0);
+  await ctx.close();
+}
+
 await browser.close();
 console.log(`\n結果: ${ok} 件OK / ${ng} 件NG`);
 process.exit(ng ? 1 : 0);

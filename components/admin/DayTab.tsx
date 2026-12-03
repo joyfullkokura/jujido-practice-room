@@ -1,17 +1,19 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
-import { addDays, fmtDate, fromISO, nowJST } from "@/lib/date";
+import { addDays, fmtDate, fromISO, nowJST, toISO } from "@/lib/date";
 import { CATEGORIES, CATEGORY_KEYS, isActive } from "@/lib/booking";
 import { useShopCalendar } from "@/lib/useShopCalendar";
 import { DEFAULT_LESSON_SETTINGS, describe, explain, fetchLessonSettings, fetchReservations, fetchTeachers, fetchWindow, type LessonSettings, type ReservationRow, type RoomRow } from "@/lib/admin";
 import { RoomInfoSheet } from "@/components/PhotoViewer";
 import DateBar, { stripOf } from "@/components/DateBar";
-import { countsParking, fetchShopDay, parkingRuns, visitGroups, type AbsenceRow, type VisitRow } from "@/lib/shopRow";
+import { countsParking, fetchShopDay, parkingPeak, parkingRuns, visitGroups, type AbsenceRow, type VisitRow } from "@/lib/shopRow";
 import { AbsenceSheet, ROW_H, ShopRowContent, VisitSheet } from "@/components/admin/ShopRow";
 import Timeline, { type TLRow } from "@/components/Timeline";
 import BookingEditor, { draftOf, newDraft, type Draft } from "@/components/admin/BookingEditor";
 import MoveSessionSheet, { type MoveTarget } from "@/components/admin/MoveSessionSheet";
+import BottomSheet from "@/components/BottomSheet";
+import { fmtMin } from "@/lib/types";
 import { Button, Notice, inputCls } from "@/components/ui";
 import type { SearchPick } from "@/components/admin/SearchTab";
 
@@ -113,6 +115,61 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stripKey, reloadKey]);
 
+  // ───────── 予約ブロックをマウスで動かして、定期レッスンの1回を臨時変更する（パソコンのマウスだけ） ─────────
+  type Slot = { room: number; start: number; end: number };
+  const [moveReq, setMoveReq] = useState<{ id: number; name: string; from: Slot; to: Slot; bad: boolean } | null>(null);
+  const [moveBusy, setMoveBusy] = useState(false);
+  const [moveUndo, setMoveUndo] = useState<{ id: number; name: string } | null>(null);
+  const undoTimer = useRef<number | null>(null);
+  const showUndo = (u: { id: number; name: string }) => {
+    setMoveUndo(u);
+    if (undoTimer.current) clearTimeout(undoTimer.current);
+    undoTimer.current = window.setTimeout(() => setMoveUndo(null), 8000);   // 数秒（8秒）だけ「元に戻す」を出す
+  };
+  useEffect(() => () => { if (undoTimer.current) clearTimeout(undoTimer.current); }, []);
+  /** 動かせるのは、定期レッスンの回（区分「通常レッスン」で定期に紐づく）で、実施済み・キャンセル済みでないもの */
+  const movable = (id: number) => { const r = rows.find((x) => x.id === id); return !!r && r.lesson_id != null && r.category === "lesson" && !r.deleted_at && (r.status === "tentative" || r.status === "confirmed"); };
+  /** 置けない場所の目安（ほかの予約・予約不可・前後の余白・駐車場の上限）。最終の判定はサーバー（move_lesson_session） */
+  const moveInvalid = (id: number, roomId: number, span: { start: number; end: number }) => {
+    const me = rows.find((x) => x.id === id);
+    if (!me) return false;
+    const buf = cfg.lesson_buffer_min;
+    const others = rows.filter((o) => o.id !== id && isActive(o));
+    const lap = (a: { start: number; end: number }, b: { start: number; end: number }) => a.start < b.end && b.start < a.end;
+    if (others.some((o) => o.room_id === roomId && lap(describe(o), span))) return true;
+    if (closedOf(roomId, date).some((c) => lap(c, span))) return true;
+    if (others.some((o) => o.room_id === roomId && o.lesson_id != null && lap({ start: describe(o).start - buf, end: describe(o).end + buf }, span))) return true;
+    if (me.parking > 0) {
+      const runs = parkingRuns(others.filter(countsParking).map((o) => { const x = describe(o); return { start: Math.max(0, x.start - buf), end: Math.min(24 * 60, x.end + buf), cars: o.parking }; }), []);
+      if (parkingPeak(runs, Math.max(0, span.start - buf), Math.min(24 * 60, span.end + buf)) + me.parking > cfg.parking_limit) return true;
+    }
+    return false;
+  };
+  const slotLabel = (s: Slot) => `${fmtMin(s.start)}〜${fmtMin(s.end)} ${rooms.find((r) => r.id === s.room)?.name ?? s.room}`;
+  const dateLabel = (d: string) => fmtDate(d).replace("(", "（").replace(")", "）");
+  async function commitMove() {
+    if (!moveReq) return;
+    setMoveBusy(true);
+    const { error } = await supabase.rpc("move_lesson_session", { p_reservation: moveReq.id, p_start: toISO(date, moveReq.to.start), p_end: toISO(date, moveReq.to.end), p_room: moveReq.to.room });
+    setMoveBusy(false);
+    const req = moveReq;
+    setMoveReq(null);
+    if (error) return setError(explain(error));   // 最終の判定はサーバー：置けなければ理由を出す
+    setError("");
+    setReloadKey((k) => k + 1);
+    showUndo({ id: req.id, name: req.name });
+  }
+  async function undoMove() {
+    if (!moveUndo) return;
+    const u = moveUndo;
+    setMoveUndo(null);
+    if (undoTimer.current) clearTimeout(undoTimer.current);
+    const { error } = await supabase.rpc("unmove_lesson_session", { p_reservation: u.id });
+    if (error) return setError(explain(error));
+    setError("");
+    setReloadKey((k) => k + 1);
+  }
+
   const open = (p: { room_id: number; start: number; end: number }) => setEditing(newDraft({ date, staff, ...p }));
   const hours = hoursOf(date);
 
@@ -149,6 +206,15 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
 
       {!failed && <>
       <Timeline rows={tlRows} onRoomTap={(id) => setInfoRoom(id)}
+        dragMove={{
+          canMove: movable, invalid: moveInvalid,
+          onDrop: (id, roomId, span) => {
+            const r = rows.find((x) => x.id === id);
+            if (!r) return;
+            const f = describe(r);
+            setMoveReq({ id, name: r.name, from: { room: r.room_id, start: f.start, end: f.end }, to: { room: roomId, start: span.start, end: span.end }, bad: moveInvalid(id, roomId, span) });
+          },
+        }}
         pullNext={{ label: `${Number(addDays(date, 1).slice(5, 7))}/${Number(addDays(date, 1).slice(8, 10))}`, toast: fmtDate(addDays(date, 1)).replace("(", "（").replace(")", "）"), onGo: () => setDate((d) => addDays(d, 1)) }}
         pullPrev={{ label: `${Number(addDays(date, -1).slice(5, 7))}/${Number(addDays(date, -1).slice(8, 10))}`, toast: fmtDate(addDays(date, -1)).replace("(", "（").replace(")", "）"), onGo: () => setDate((d) => addDays(d, -1)) }} range={range} hours={hours} now={date === now.date ? now.min : null}
         scrollTo={{ key: date, minute: date === now.date ? now.min - 60 : (hours?.open ?? range.open) }}
@@ -190,6 +256,27 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
       </>}
 
       {infoRoom != null && rooms.find((r) => r.id === infoRoom) && <RoomInfoSheet room={rooms.find((r) => r.id === infoRoom)!} onClose={() => setInfoRoom(null)} />}
+      {moveReq && (
+        <BottomSheet onClose={() => setMoveReq(null)} label="臨時変更の確認">
+          <div className="space-y-4 pt-1" data-testid="move-confirm">
+            <p className="text-sm font-semibold text-accent">臨時変更（この1回だけ）</p>
+            <p className="text-base leading-relaxed">
+              {moveReq.name}のレッスンを、{dateLabel(date)} {slotLabel(moveReq.from)} から、{slotLabel(moveReq.to)} に変更しますか？元の枠は一般貸出に開放されます。
+            </p>
+            {moveReq.bad && <Notice>この場所は、ほかの予約・予約不可・前後の余白・駐車場の上限にかかっている可能性があります。変更を押すと、サーバーが最終の判定をします。</Notice>}
+            <div className="flex gap-2">
+              <Button variant="primary" className="min-w-28" disabled={moveBusy} onClick={commitMove}>{moveBusy ? "変更中…" : "変更する"}</Button>
+              <Button disabled={moveBusy} onClick={() => setMoveReq(null)}>やめる</Button>
+            </div>
+          </div>
+        </BottomSheet>
+      )}
+      {moveUndo && (
+        <div role="status" data-testid="move-undo" className="fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-md items-center gap-3 rounded-sm bg-neutral-900 px-4 py-3 text-sm text-white">
+          <span className="min-w-0 flex-1">{moveUndo.name}のレッスンを、この1回だけ変更しました。</span>
+          <button type="button" onClick={undoMove} className="h-9 shrink-0 rounded-sm border border-white/60 px-3 font-semibold">元に戻す</button>
+        </div>
+      )}
       {editing && (
         <BookingEditor initial={editing} rooms={rooms} others={rows} hoursOf={hoursOf} closedOf={closedOf} range={range}
           onClose={() => setEditing(null)} onMove={(t) => { setEditing(null); setMoving(t); }} onVenueFees={onVenueFees}
