@@ -1,10 +1,10 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
-import { addDays, fmtDate, fromISO, nowJST, toISO } from "@/lib/date";
+import { addDays, fmtDate, fromISO, nowJST, toISO, weekday, WEEKDAYS } from "@/lib/date";
 import { CATEGORIES, CATEGORY_KEYS, isActive } from "@/lib/booking";
 import { useShopCalendar } from "@/lib/useShopCalendar";
-import { DEFAULT_LESSON_SETTINGS, describe, explain, fetchLessonSettings, fetchReservations, fetchTeachers, fetchWindow, type LessonSettings, type ReservationRow, type RoomRow } from "@/lib/admin";
+import { DEFAULT_LESSON_SETTINGS, describe, explain, fetchLessonSettings, fetchReservations, fetchTeachers, fetchWindow, quotePrice, yen, type LessonSettings, type ReservationRow, type RoomRow } from "@/lib/admin";
 import { RoomInfoSheet } from "@/components/PhotoViewer";
 import DateBar, { stripOf } from "@/components/DateBar";
 import { countsParking, fetchShopDay, parkingPeak, parkingRuns, visitGroups, type AbsenceRow, type VisitRow } from "@/lib/shopRow";
@@ -115,21 +115,31 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stripKey, reloadKey]);
 
-  // ───────── 予約ブロックをマウスで動かして、定期レッスンの1回を臨時変更する（パソコンのマウスだけ） ─────────
+  // ───────── 予約ブロックをマウスで動かして、別の部屋・時間へ変更する（パソコンのマウスだけ） ─────────
+  // ・定期レッスンの回（lesson_id あり）：move_lesson_session（臨時変更。元の枠は一般貸出に開放）
+  // ・それ以外：予約の部屋・開始・終了だけを書き換える（予約の編集の保存と同じ update。料金は DB が計算し直す）。重なり・駐車場の判定は、保存のときにサーバーが行う
   type Slot = { room: number; start: number; end: number };
-  const [moveReq, setMoveReq] = useState<{ id: number; name: string; from: Slot; to: Slot; bad: boolean } | null>(null);
+  type Quote2 = { total: number } | null;
+  type MoveReq = {
+    id: number; name: string; kind: "lesson" | "booking"; from: Slot; to: Slot; bad: boolean;
+    category: string; contact: string | null; paid: boolean; override: number | null; priceTotal: number; warnings: string[];
+    /** 一般貸出の料金の前後（undefined＝計算中、null＝計算できなかった） */
+    prices?: { before: Quote2; after: Quote2 } | null;
+  };
+  const [moveReq, setMoveReq] = useState<MoveReq | null>(null);
   const [moveBusy, setMoveBusy] = useState(false);
-  const [moveUndo, setMoveUndo] = useState<{ id: number; name: string } | null>(null);
+  type Undo = { id: number; name: string; kind: "lesson" | "booking"; prev: Slot; extras: string[] };
+  const [moveUndo, setMoveUndo] = useState<Undo | null>(null);
   const undoTimer = useRef<number | null>(null);
-  const showUndo = (u: { id: number; name: string }) => {
+  const showUndo = (u: Undo) => {
     setMoveUndo(u);
     if (undoTimer.current) clearTimeout(undoTimer.current);
     undoTimer.current = window.setTimeout(() => setMoveUndo(null), 8000);   // 数秒（8秒）だけ「元に戻す」を出す
   };
   useEffect(() => () => { if (undoTimer.current) clearTimeout(undoTimer.current); }, []);
-  /** 動かせるのは、定期レッスンの回（区分「通常レッスン」で定期に紐づく）で、実施済み・キャンセル済みでないもの */
-  const movable = (id: number) => { const r = rows.find((x) => x.id === id); return !!r && r.lesson_id != null && r.category === "lesson" && !r.deleted_at && (r.status === "tentative" || r.status === "confirmed"); };
-  /** 置けない場所の目安（ほかの予約・予約不可・前後の余白・駐車場の上限）。最終の判定はサーバー（move_lesson_session） */
+  /** 動かせるのは、予定・確定の予約（定期レッスンの回・一般貸出・単発の通常レッスン・メンテナンスなど）。実施済み・キャンセル済み・削除済みは動かせない */
+  const movable = (id: number) => { const r = rows.find((x) => x.id === id); return !!r && !r.deleted_at && (r.status === "tentative" || r.status === "confirmed"); };
+  /** 置けない場所の目安（ほかの予約・予約不可・前後の余白・駐車場の上限）。最終の判定はサーバー */
   const moveInvalid = (id: number, roomId: number, span: { start: number; end: number }) => {
     const me = rows.find((x) => x.id === id);
     if (!me) return false;
@@ -147,24 +157,57 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
   };
   const slotLabel = (s: Slot) => `${fmtMin(s.start)}〜${fmtMin(s.end)} ${rooms.find((r) => r.id === s.room)?.name ?? s.room}`;
   const dateLabel = (d: string) => fmtDate(d).replace("(", "（").replace(")", "）");
+  const shortDate = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}（${WEEKDAYS[weekday(d)]}）`;
+  const customerCats = (c: string) => c !== "maint" && c !== "internal";   // お客さんがいる予約（連絡の案内を出す）
+  async function dropMove(id: number, roomId: number, span: { start: number; end: number }) {
+    const r = rows.find((x) => x.id === id);
+    if (!r) return;
+    const f = describe(r), newRoom = rooms.find((x) => x.id === roomId), oldRoom = rooms.find((x) => x.id === r.room_id);
+    const warnings: string[] = [];
+    const h = hoursOf(date);
+    if (!h) warnings.push("この日は定休日です。");
+    else if (span.start < h.open || span.end > h.close) warnings.push(`営業時間（${fmtMin(h.open)}〜${fmtMin(h.close)}）の外です。`);
+    const cl = closedOf(roomId, date).filter((c) => c.start < span.end && span.start < c.end);
+    if (cl.length) warnings.push(`予約不可枠（${cl.map((c) => c.label ?? "予約不可").join("・")}）にかかっています。`);
+    if (newRoom && r.people > (newRoom.capacity ?? Infinity)) warnings.push(`定員（${newRoom.capacity}人）を超えています。`);
+    if (oldRoom?.is_hall && !newRoom?.is_hall && (r.extras ?? []).length) warnings.push("ホールの追加楽器・設備は外れます。");
+    const req: MoveReq = {
+      id, name: r.name, kind: r.lesson_id != null ? "lesson" : "booking", from: { room: r.room_id, start: f.start, end: f.end }, to: { room: roomId, start: span.start, end: span.end },
+      bad: moveInvalid(id, roomId, span), category: r.category, contact: r.contact?.trim() || null, paid: r.payment === "paid", override: r.price_override, priceTotal: r.price_total, warnings,
+    };
+    setMoveReq(req);
+    // 一般貸出：料金の前後（DB の quote_price）。手動修正が入っているときは、手動修正のまま
+    if (req.kind === "booking" && r.category === "rental" && r.price_override == null) {
+      const q = (room: number, s: number, e: number) => quotePrice({ category: r.category, room_id: room, start_at: toISO(date, s), end_at: toISO(date, e), people: r.people,
+        extras: rooms.find((x) => x.id === room)?.is_hall ? (r.extras ?? []) : [], discount: r.discount, price_override: null });
+      const [before, after] = await Promise.all([q(r.room_id, f.start, f.end), q(roomId, span.start, span.end)]);
+      setMoveReq((cur) => (cur && cur.id === id ? { ...cur, prices: before && after ? { before, after } : null } : cur));
+    }
+  }
   async function commitMove() {
     if (!moveReq) return;
+    const req = moveReq, r = rows.find((x) => x.id === req.id);
     setMoveBusy(true);
-    const { error } = await supabase.rpc("move_lesson_session", { p_reservation: moveReq.id, p_start: toISO(date, moveReq.to.start), p_end: toISO(date, moveReq.to.end), p_room: moveReq.to.room });
+    const newRoom = rooms.find((x) => x.id === req.to.room);
+    const { error } = req.kind === "lesson"
+      ? await supabase.rpc("move_lesson_session", { p_reservation: req.id, p_start: toISO(date, req.to.start), p_end: toISO(date, req.to.end), p_room: req.to.room })
+      : await supabase.from("reservations").update({ room_id: req.to.room, start_at: toISO(date, req.to.start), end_at: toISO(date, req.to.end), extras: newRoom?.is_hall ? (r?.extras ?? []) : [] }).eq("id", req.id);
     setMoveBusy(false);
-    const req = moveReq;
     setMoveReq(null);
     if (error) return setError(explain(error));   // 最終の判定はサーバー：置けなければ理由を出す
     setError("");
     setReloadKey((k) => k + 1);
-    showUndo({ id: req.id, name: req.name });
+    showUndo({ id: req.id, name: req.name, kind: req.kind, prev: req.from, extras: r?.extras ?? [] });
   }
   async function undoMove() {
     if (!moveUndo) return;
     const u = moveUndo;
     setMoveUndo(null);
     if (undoTimer.current) clearTimeout(undoTimer.current);
-    const { error } = await supabase.rpc("unmove_lesson_session", { p_reservation: u.id });
+    // 定期レッスンの回は元の枠へ（unmove）。それ以外は、書き換えた予約の元の部屋・時間へ
+    const { error } = u.kind === "lesson"
+      ? await supabase.rpc("unmove_lesson_session", { p_reservation: u.id })
+      : await supabase.from("reservations").update({ room_id: u.prev.room, start_at: toISO(date, u.prev.start), end_at: toISO(date, u.prev.end), extras: rooms.find((x) => x.id === u.prev.room)?.is_hall ? u.extras : [] }).eq("id", u.id);
     if (error) return setError(explain(error));
     setError("");
     setReloadKey((k) => k + 1);
@@ -208,12 +251,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
       <Timeline rows={tlRows} onRoomTap={(id) => setInfoRoom(id)}
         dragMove={{
           canMove: movable, invalid: moveInvalid,
-          onDrop: (id, roomId, span) => {
-            const r = rows.find((x) => x.id === id);
-            if (!r) return;
-            const f = describe(r);
-            setMoveReq({ id, name: r.name, from: { room: r.room_id, start: f.start, end: f.end }, to: { room: roomId, start: span.start, end: span.end }, bad: moveInvalid(id, roomId, span) });
-          },
+          onDrop: (id, roomId, span) => { void dropMove(id, roomId, span); },
         }}
         pullNext={{ label: `${Number(addDays(date, 1).slice(5, 7))}/${Number(addDays(date, 1).slice(8, 10))}`, toast: fmtDate(addDays(date, 1)).replace("(", "（").replace(")", "）"), onGo: () => setDate((d) => addDays(d, 1)) }}
         pullPrev={{ label: `${Number(addDays(date, -1).slice(5, 7))}/${Number(addDays(date, -1).slice(8, 10))}`, toast: fmtDate(addDays(date, -1)).replace("(", "（").replace(")", "）"), onGo: () => setDate((d) => addDays(d, -1)) }} range={range} hours={hours} now={date === now.date ? now.min : null}
@@ -257,12 +295,33 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
 
       {infoRoom != null && rooms.find((r) => r.id === infoRoom) && <RoomInfoSheet room={rooms.find((r) => r.id === infoRoom)!} onClose={() => setInfoRoom(null)} />}
       {moveReq && (
-        <BottomSheet onClose={() => setMoveReq(null)} label="臨時変更の確認">
+        <BottomSheet onClose={() => setMoveReq(null)} label="変更の確認">
           <div className="space-y-4 pt-1" data-testid="move-confirm">
-            <p className="text-sm font-semibold text-accent">臨時変更（この1回だけ）</p>
-            <p className="text-base leading-relaxed">
-              {moveReq.name}のレッスンを、{dateLabel(date)} {slotLabel(moveReq.from)} から、{slotLabel(moveReq.to)} に変更しますか？元の枠は一般貸出に開放されます。
-            </p>
+            <p className="text-sm font-semibold text-accent">{moveReq.kind === "lesson" ? "臨時変更（この1回だけ）" : "予約の部屋・時間の変更"}</p>
+            {moveReq.kind === "lesson" ? (
+              <p className="text-base leading-relaxed">
+                {moveReq.name}のレッスンを、{dateLabel(date)} {slotLabel(moveReq.from)} から、{slotLabel(moveReq.to)} に変更しますか？元の枠は一般貸出に開放されます。
+              </p>
+            ) : (
+              <p className="text-base leading-relaxed">
+                {moveReq.name}様の予約を、{shortDate(date)}{slotLabel(moveReq.from)} から、{slotLabel(moveReq.to)} に変更しますか？
+              </p>
+            )}
+            {moveReq.kind === "booking" && moveReq.category === "rental" && (
+              <p className="text-sm tabular-nums" data-testid="move-price">
+                {moveReq.override != null ? <>料金は手動修正のままです（税込 {yen(moveReq.priceTotal)}）。</>
+                  : moveReq.prices === undefined ? <span className="text-neutral-500">料金を計算中…</span>
+                  : moveReq.prices === null ? <span className="text-neutral-500">料金を計算できませんでした（保存のときにサーバーが計算します）。</span>
+                  : <>料金（税込） {yen(moveReq.prices.before!.total)} → <b>{yen(moveReq.prices.after!.total)}</b>{moveReq.prices.before!.total === moveReq.prices.after!.total ? "（変わりません）" : ""}</>}
+              </p>
+            )}
+            {moveReq.kind === "booking" && customerCats(moveReq.category) && (
+              <p className="text-sm" data-testid="move-contact">
+                {moveReq.contact ? <>お客さんには連絡が行きません。連絡先：{moveReq.contact}</> : <>連絡先がないため、お客さんに連絡できません。</>}
+              </p>
+            )}
+            {moveReq.paid && <p className="text-sm font-semibold" data-testid="move-paid">入金済みです。</p>}
+            {moveReq.warnings.length > 0 && <Notice tone="info">{moveReq.warnings.join(" ")}</Notice>}
             {moveReq.bad && <Notice>この場所は、ほかの予約・予約不可・前後の余白・駐車場の上限にかかっている可能性があります。変更を押すと、サーバーが最終の判定をします。</Notice>}
             <div className="flex gap-2">
               <Button variant="primary" className="min-w-28" disabled={moveBusy} onClick={commitMove}>{moveBusy ? "変更中…" : "変更する"}</Button>
@@ -273,7 +332,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
       )}
       {moveUndo && (
         <div role="status" data-testid="move-undo" className="fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-md items-center gap-3 rounded-sm bg-neutral-900 px-4 py-3 text-sm text-white">
-          <span className="min-w-0 flex-1">{moveUndo.name}のレッスンを、この1回だけ変更しました。</span>
+          <span className="min-w-0 flex-1">{moveUndo.kind === "lesson" ? `${moveUndo.name}のレッスンを、この1回だけ変更しました。` : `${moveUndo.name}様の予約を変更しました。`}</span>
           <button type="button" onClick={undoMove} className="h-9 shrink-0 rounded-sm border border-white/60 px-3 font-semibold">元に戻す</button>
         </div>
       )}

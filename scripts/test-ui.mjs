@@ -1,7 +1,7 @@
 // 画面の動作テスト（ドラッグ選択・時刻リストの絞り込み）。サンプルデータを使い、DB には触れない
 //   npm run dev を起動した状態で: node scripts/test-ui.mjs [URL]
 import { chromium, devices } from "playwright";
-import { openAdmin, SHOP, mockPhotos, mockMail, OB } from "./mock-admin.mjs";
+import { openAdmin, SHOP, mockPhotos, mockMail, OB, RESERVATIONS } from "./mock-admin.mjs";
 
 const url = process.argv[2] ?? "http://localhost:3000";
 const DAY = "2026-11-27";
@@ -1972,9 +1972,9 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   };
   const ghost = page.getByTestId("move-ghost");
   const dlg = page.getByRole("dialog");
-  check("動かせるのは、定期レッスンの回（区分「通常レッスン」で定期に紐づく・実施済みでない）だけ",
+  check("動かせるのは、予定・確定の予約（定期レッスンの回・一般貸出・単発の通常レッスン・メンテナンスなど）。実施済みの回は動かせない",
     await page.locator('[data-item="4"][data-movable]').count() === 1 && await page.locator('[data-item="5"][data-movable]').count() === 0
-    && await page.locator('[data-item="6"][data-movable]').count() === 0 && await page.locator('[data-item="1"][data-movable]').count() === 0);
+    && await page.locator('[data-item="6"][data-movable]').count() === 1 && await page.locator('[data-item="1"][data-movable]').count() === 1);
 
   // 8px 未満は、ふつうのクリック（予約を開く）
   let c4 = await center('[data-item="4"]');
@@ -2070,6 +2070,102 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   await touch("touchEnd");
   await page.waitForTimeout(500);
   check("タッチでは、確認も出ず、move_lesson_session も呼ばれない", await page.getByTestId("move-confirm").count() === 0 && n === 0);
+  await ctx.close();
+}
+
+
+// ───────── 予約ブロックのドラッグ移動：一般貸出などの予約（定期レッスンの回以外） ─────────
+{
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  const calls = [];
+  page.on("request", (r) => { if (/rest\/v1\/reservations/.test(r.url()) && r.method() === "PATCH") calls.push({ url: decodeURIComponent(r.url()), body: r.postDataJSON() }); if (/rpc\/(move|unmove)_lesson_session/.test(r.url())) calls.push({ rpc: true }); });
+  await openAdmin(page, url);
+  console.log("--- 管理画面（PC）：一般貸出などの予約をマウスで動かす");
+  const center = async (sel) => { const b = await page.locator(sel).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+  const rowY = async (room) => { const b = await page.locator(`[data-track="${room}"]`).boundingBox(); return b.y + b.height / 2; };
+  const PXM = 20 / 15;
+  const drag = async (from, to, { hold = false } = {}) => {
+    await page.mouse.move(from.x, from.y); await page.mouse.down();
+    await page.mouse.move(from.x + 12, from.y, { steps: 2 });
+    await page.mouse.move(to.x, to.y, { steps: 10 });
+    if (!hold) { await page.mouse.up(); await page.waitForTimeout(500); }
+  };
+  const dlg = page.getByRole("dialog");
+  const ghost = page.getByTestId("move-ghost");
+  check("動かせるのは、予定・確定の予約すべて（一般貸出・単発の通常レッスン・メンテナンス・定期レッスンの回）。実施済みは動かせない",
+    await page.locator('[data-item][data-movable]').count() === 6 && await page.locator('[data-item="5"][data-movable]').count() === 0);
+
+  // 一般貸出（山田 太郎・練習室A 11:00〜12:30・連絡先あり・未払い）を、ホールの 16:00〜17:30 へ
+  const c1 = await center('[data-item="1"]');
+  await drag(c1, { x: c1.x + 300 * PXM, y: await rowY(5) });
+  const ct = (await page.getByTestId("move-confirm").textContent()) ?? "";
+  check("確認：「山田 太郎様の予約を、11/27（金）11:00〜12:30 2階 練習室A から、16:00〜17:30 ホール に変更しますか？」", ct.includes("山田 太郎様の予約を、11/27（金）11:00〜12:30 2階 練習室A から、16:00〜17:30 ホール に変更しますか？"), ct);
+  check("一般貸出は、料金の前後（税込）が出る：¥1,650 → ¥2,475（ホールの料金。DB の quote_price の結果）", ((await page.getByTestId("move-price").textContent()) ?? "").includes("料金（税込） ¥1,650 → ¥2,475") && !((await page.getByTestId("move-price").textContent()) ?? "").includes("変わりません"), (await page.getByTestId("move-price").textContent()) ?? "");
+  check("連絡先が入っているときは、「お客さんには連絡が行きません。連絡先：090-1234-5678」と出る", ((await page.getByTestId("move-contact").textContent()) ?? "").includes("お客さんには連絡が行きません。連絡先：090-1234-5678"));
+  check("入金済みでなければ、「入金済みです」は出ない", await page.getByTestId("move-paid").count() === 0);
+  await dlg.getByRole("button", { name: "やめる" }).click();
+  await page.waitForTimeout(300);
+  check("「やめる」で、何も書き換えない", calls.length === 0 && await dlg.count() === 0);
+
+  await drag(c1, { x: c1.x + 300 * PXM, y: await rowY(5) });
+  await dlg.getByRole("button", { name: "変更する" }).click();
+  await page.waitForTimeout(500);
+  const p1 = calls[0];
+  check("「変更する」で、予約の部屋・開始・終了だけを書き換える（予約の編集の保存と同じ update。定期レッスン用の関数は使わない）",
+    !!p1 && !p1.rpc && /id=eq\.1\b/.test(p1.url) && p1.body.room_id === 5 && p1.body.start_at === t("16:00") && p1.body.end_at === t("17:30") && Object.keys(p1.body).sort().join(",") === "end_at,extras,room_id,start_at", JSON.stringify(p1));
+  const un = page.getByTestId("move-undo");
+  check("変更したあと、「元に戻す」が出る", ((await un.textContent()) ?? "").includes("山田 太郎様の予約を変更しました") && ((await un.textContent()) ?? "").includes("元に戻す"));
+  await un.getByRole("button", { name: "元に戻す" }).click();
+  await page.waitForTimeout(500);
+  const p2 = calls[1];
+  check("「元に戻す」は、書き換えた予約の元の部屋・時間（練習室A・11:00〜12:30）に書き戻す", !!p2 && !p2.rpc && /id=eq\.1\b/.test(p2.url) && p2.body.room_id === 1 && p2.body.start_at === t("11:00") && p2.body.end_at === t("12:30"), JSON.stringify(p2));
+
+  // 入金済み・連絡先なし（佐藤 花子・練習室A 17:15〜18:45）
+  const c2 = await center('[data-item="2"]');
+  await drag(c2, { x: c2.x + 15 * PXM, y: await rowY(2) });
+  const ct2 = (await page.getByTestId("move-confirm").textContent()) ?? "";
+  check("連絡先がないときは、「連絡先がないため、お客さんに連絡できません。」と出る。入金済みなら「入金済みです。」も出る", ((await page.getByTestId("move-contact").textContent()) ?? "").includes("連絡先がないため、お客さんに連絡できません。")
+    && ((await page.getByTestId("move-paid").textContent()) ?? "").includes("入金済みです。") && ct2.includes("佐藤 花子様の予約を、11/27（金）17:15〜18:45 2階 練習室A から、17:30〜19:00 2階 練習室B に変更しますか？"), ct2);
+  check("同じ料金（部屋の種類が同じ）なら「（変わりません）」と出る", ((await page.getByTestId("move-price").textContent()) ?? "").includes("（変わりません）"));
+  await dlg.getByRole("button", { name: "やめる" }).click();
+  await page.waitForTimeout(300);
+
+  // メンテナンス（ピアノ調律）：お客さんがいないので、連絡の案内は出さない。料金も出さない
+  const c3 = await center('[data-item="3"]');
+  await drag(c3, { x: c3.x + 60 * PXM, y: await rowY(2) });
+  check("メンテナンスは動かせて、お客さん向けの連絡・料金の案内は出ない", ((await page.getByTestId("move-confirm").textContent()) ?? "").includes("ピアノ調律様の予約を、") && await page.getByTestId("move-contact").count() === 0 && await page.getByTestId("move-price").count() === 0);
+  await dlg.getByRole("button", { name: "やめる" }).click();
+  await page.waitForTimeout(300);
+
+  // 重なり：サーバーが弾く（置く前は赤、置いたあとは理由が出る）
+  await page.route(/\/rest\/v1\/reservations/, (r) => r.request().method() === "PATCH" ? r.fulfill({ status: 409, json: { code: "23P01", message: "conflicting key value violates exclusion constraint" } }) : r.fallback());
+  const n0 = calls.length;
+  await drag(c1, { x: c1.x + 375 * PXM, y: c1.y }, { hold: true });   // 同じ部屋の 17:15（佐藤 花子と重なる）
+  check("重なる場所は、置く前から赤い影になる", (await ghost.getAttribute("data-bad")) === "true");
+  await page.mouse.up();
+  await page.waitForTimeout(500);
+  check("置いても確認は出る（サーバーが最終の判定をする）", await page.getByTestId("move-confirm").count() === 1);
+  await dlg.getByRole("button", { name: "変更する" }).click();
+  await page.waitForTimeout(500);
+  check("サーバーが重なりで弾いたときは、理由が画面に出て、「元に戻す」は出ない（予約は動かない）", calls.length === n0 + 1 && await dlg.count() === 0 && await page.getByTestId("move-undo").count() === 0
+    && ((await page.locator("main").textContent()) ?? "").match(/重複|ほかの予約|入っています/) !== null);
+  await ctx.close();
+}
+{
+  // 手動修正が入っている一般貸出：料金は手動修正のまま
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url, { reservations: RESERVATIONS.map((x) => (x.id === 1 ? { ...x, price_override: 1000, price_net: 1000, price_total: 1100 } : x)) });
+  const b = await page.locator('[data-item="1"]').boundingBox();
+  const from = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  const rb = await page.locator('[data-track="5"]').boundingBox();
+  await page.mouse.move(from.x, from.y); await page.mouse.down(); await page.mouse.move(from.x + 12, from.y, { steps: 2 });
+  await page.mouse.move(from.x + 300 * (20 / 15), rb.y + rb.height / 2, { steps: 10 }); await page.mouse.up();
+  await page.waitForTimeout(500);
+  check("手動修正が入っているときは、「料金は手動修正のままです（税込 ¥1,100）。」と出る（料金の前後は出さない）", ((await page.getByTestId("move-price").textContent()) ?? "").includes("料金は手動修正のままです（税込 ¥1,100）。") && !((await page.getByTestId("move-price").textContent()) ?? "").includes("→"));
   await ctx.close();
 }
 
