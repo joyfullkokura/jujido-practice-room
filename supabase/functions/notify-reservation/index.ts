@@ -35,10 +35,10 @@ export function render(p: Payload, kind: Kind = "admin_new", secret?: Body["secr
     ];
     const url = secret?.cancel_url, dl = secret?.deadline;
     const text = ["ご予約を受け付けました。", "", ...rows.map(([k, v]) => `${k}：${v}`), "",
-      ...(url ? [`この予約を取り消すとき：${url}`, ...(dl ? [`取り消せる期限：${dl} まで`] : []), "※このリンクを知っている人は、予約を取り消せます。人に見せないでください。"]
+      ...(url ? ["ご予約の確認・取り消しは、こちらから：", url, ...(dl ? [`取り消せる期限：${dl} まで`] : []), "※このリンクを知っている人は、予約を取り消せます。人に見せないでください。"]
         : ["予約を取り消すときは、お店にご連絡ください。"]), "", "十字堂楽器店"].join("\n");
     const html = wrap(`<p style="margin:0 0 12px">ご予約を受け付けました。</p>${table(rows)}`
-      + (url ? `<p style="margin:16px 0 0">この予約を取り消すとき：<br><a href="${esc(url)}">${esc(url)}</a></p>${dl ? `<p style="margin:4px 0 0">取り消せる期限：${esc(dl)} まで</p>` : ""}`
+      + (url ? `<p style="margin:16px 0 0">ご予約の確認・取り消しは、こちらから：<br><a href="${esc(url)}">${esc(url)}</a></p>${dl ? `<p style="margin:4px 0 0">取り消せる期限：${esc(dl)} まで</p>` : ""}`
         + `<p style="margin:12px 0 0;color:#a00">※このリンクを知っている人は、予約を取り消せます。人に見せないでください。</p>`
         : `<p style="margin:16px 0 0">予約を取り消すときは、お店にご連絡ください。</p>`)
       + `<p style="margin:16px 0 0;color:#666">十字堂楽器店</p>`);

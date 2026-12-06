@@ -54,7 +54,9 @@ export default function MyBookings({ onCancelled }: { onCancelled?: () => void }
           <ul className="divide-y divide-neutral-200">
             {list.map((b) => (
               <li key={b.code} className="flex items-center gap-3 px-3 py-2.5" data-mybooking>
-                <span className="min-w-0 flex-1 text-sm tabular-nums">{label(b)}</span>
+                <span className="min-w-0 flex-1 text-sm tabular-nums">{label(b)}
+                  <a href={`/cancel#${b.code}`} target="_blank" rel="noopener noreferrer" data-testid="my-page-link" className="ml-2 inline-block text-xs font-semibold text-accent underline underline-offset-4">予約の確認・取り消しページ</a>
+                </span>
                 <button type="button" onClick={() => { setDone(""); setTarget(b); setPhase("ask"); }}
                   className="h-10 shrink-0 rounded-sm border border-red-300 px-3 text-sm font-semibold text-red-700 active:bg-red-50">取り消す</button>
               </li>

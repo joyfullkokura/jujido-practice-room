@@ -115,7 +115,15 @@ export default function Home() {
   useEffect(() => { fetchGuidePhotos().then((g) => setHasGuide(!!g?.length), () => {}); }, []);
   // 公開してよい設定（お客さん向けメールのスイッチ）。読めないときは、メールアドレスの欄を出さない
   const [customerMail, setCustomerMail] = useState(false);
-  useEffect(() => { supabase.rpc("public_config").then(({ data, error }) => setCustomerMail(!error && !!(data as { customer_mail?: boolean } | null)?.customer_mail), () => {}); }, []);
+  // 取り消せる期限（利用開始の何分前まで。-1＝取り消し不可）。読めないときは null（「取り消せない」の案内を出さない）
+  const [cancelMin, setCancelMin] = useState<number | null>(null);
+  useEffect(() => {
+    supabase.rpc("public_config").then(({ data, error }) => {
+      const c = data as { customer_mail?: boolean; cancel_enabled?: boolean; cancel_deadline_min?: number } | null;
+      setCustomerMail(!error && !!c?.customer_mail);
+      setCancelMin(!error && c ? (c.cancel_enabled === false ? -1 : typeof c.cancel_deadline_min === "number" ? c.cancel_deadline_min : null) : null);
+    }, () => {});
+  }, []);
 
   if (!now || !date) return <div className="min-h-dvh bg-white" />;
   const hours = hoursOf(date);
@@ -179,7 +187,7 @@ export default function Home() {
 
       {picked && pickedRoom && (
         <BookingSheet
-          selection={picked} busy={busyOf(picked.roomId)} range={range} room={pickedRoom} source={source.current} parkingBusy={parkingBusy} onGuide={hasGuide ? () => setGuideOpen(true) : undefined} customerMail={customerMail}
+          selection={picked} busy={busyOf(picked.roomId)} range={range} room={pickedRoom} source={source.current} parkingBusy={parkingBusy} onGuide={hasGuide ? () => setGuideOpen(true) : undefined} customerMail={customerMail} cancelDeadlineMin={cancelMin}
           onChange={setPicked}
           onClose={() => setPicked(null)}
           onBooked={load}

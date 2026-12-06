@@ -64,8 +64,8 @@ import { okAddress } from "../supabase/functions/notify-reservation/index.ts";
 const CODE = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 const cust = (o = {}) => body({ kind: "customer_confirm", to: "student@example.test", subject: "【十字堂楽器店】ご予約を受け付けました", payload: { ...payload, customer: true }, secret: { cancel_url: `https://shop.example/cancel#${CODE}`, deadline: "12/05 12:00" }, ...o });
 const rc = render(cust().payload, "customer_confirm", cust().secret);
-check("確認メールに、予約の内容（日付・時間・部屋・人数・お名前）と、取り消しリンク・期限・「人に見せないでください」が入る",
-  ["2026-12-05（土）", "14:00〜15:30", "2階 練習室A", "2人", "山田 花子", `https://shop.example/cancel#${CODE}`, "12/05 12:00 まで", "人に見せないでください"].every((x) => rc.text.includes(x)) && rc.html.includes(`href="https://shop.example/cancel#${CODE}"`));
+check("確認メールに、予約の内容（日付・時間・部屋・人数・お名前）と、「ご予約の確認・取り消しは、こちらから」のリンク・期限・「人に見せないでください」が入る",
+  ["2026-12-05（土）", "14:00〜15:30", "2階 練習室A", "2人", "山田 花子", "ご予約の確認・取り消しは、こちらから：", `https://shop.example/cancel#${CODE}`, "12/05 12:00 まで", "人に見せないでください"].every((x) => rc.text.includes(x)) && rc.html.includes(`href="https://shop.example/cancel#${CODE}"`));
 check("お客さん向けには、連絡先・駐車場・管理画面のリンクは載せない", !rc.text.includes("090-1234-5678") && !rc.text.includes("管理画面") && !rc.html.includes("admin") && !rc.text.includes("連絡先"));
 check("取り消しリンクがない（取り消し不可の設定）ときは、「お店にご連絡ください」", render(payload, "customer_confirm", null).text.includes("予約を取り消すときは、お店にご連絡ください。") && !render(payload, "customer_confirm", null).html.includes("href="));
 const evilC = render({ ...payload, name: '<img src=x onerror=1>' }, "customer_confirm", { cancel_url: `https://shop.example/cancel#${CODE}` });

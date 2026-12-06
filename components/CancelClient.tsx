@@ -61,7 +61,7 @@ export default function CancelClient() {
   return (
     <main className="mx-auto min-h-dvh max-w-md px-4 py-8">
       <p className="text-xs text-neutral-500">十字堂楽器店</p>
-      <h1 className="text-xl font-bold">予約の取り消し</h1>
+      <h1 className="text-xl font-bold">予約の確認・取り消しページ</h1>
       <div className="mt-5 space-y-4" aria-live="polite">
         {phase === "loading" && <p className="text-sm text-neutral-500" role="status">確認しています…</p>}
         {(phase === "ready" || phase === "confirm" || phase === "busy") && info && s && e && (

@@ -1741,7 +1741,7 @@ if (!has004) {
             r = await v2(day1, 4);
             check("取り消し不可の設定のときは、予約しても取り消しコードを返さない（cancel_allowed=false）", !r.error && first(r)?.cancel_code === null && first(r)?.cancel_allowed === false, desc(r));
             r = await sb.rpc("public_config");
-            check("公開の設定（public_config）：取り消し不可のときは cancel_enabled=false。返すのはメールのスイッチと取り消しの可否だけ", r.data?.cancel_enabled === false && Object.keys(r.data ?? {}).sort().join(",") === "cancel_enabled,customer_mail", JSON.stringify(r.data));
+            check("公開の設定（public_config）：取り消し不可のときは cancel_enabled=false・期限は -1。返すのは、メールのスイッチ・取り消しの可否・取り消せる期限（migration 026）だけ", r.data?.cancel_enabled === false && r.data?.cancel_deadline_min === -1 && Object.keys(r.data ?? {}).sort().join(",") === "cancel_deadline_min,cancel_enabled,customer_mail", JSON.stringify(r.data));
             await setS({ cancel_deadline_min: 120 });
             r = await a.from("shop_settings").update({ cancel_deadline_min: -2 }).eq("id", 1);
             check("取り消せる期限は、-1 より小さくできない (23514)", r.error?.code === "23514", desc(r));

@@ -26,13 +26,15 @@ type Props = {
   onGuide?: () => void;
   /** お客さん向けの確認メール（customer_mail_enabled）が使えるか。false のときは、メールアドレスの欄を出さない */
   customerMail?: boolean;
+  /** 取り消せる期限（利用開始の何分前まで。-1＝取り消し不可）。読めないときは null（案内を出さない） */
+  cancelDeadlineMin?: number | null;
 };
 
 const input = "h-12 w-full rounded-sm border border-neutral-300 bg-white px-3 text-[17px] outline-none placeholder:text-neutral-400 focus:border-accent focus:ring-1 focus:ring-accent";
 const labelCls = "mb-1.5 block text-sm font-semibold text-neutral-700";
 const PRESETS = [30, 60, 90, 120, 180];
 
-export default function BookingSheet({ selection, busy, range, room, source, onChange, onClose, onBooked, parkingBusy = null, onGuide, customerMail = false }: Props) {
+export default function BookingSheet({ selection, busy, range, room, source, onChange, onClose, onBooked, parkingBusy = null, onGuide, customerMail = false, cancelDeadlineMin = null }: Props) {
   // この端末に覚えた名前・連絡先・人数を最初から入れる（サーバーには送らない。使えない環境では空のまま）
   const saved = useRef(loadRemembered());
   const [name, setName] = useState(saved.current?.name ?? "");
@@ -45,6 +47,9 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
   const [people, setPeople] = useState(saved.current?.people ?? 1);
   const maxPeople = room.capacity ?? 10;
   const [done, setDone] = useState<{ sel: Selection; room: Room; price: number | null; people: number; code: string | null; deadline: string | null; mailed: boolean } | null>(null);
+  const startMs = Date.parse(toISO(selection.date, selection.start));
+  // 取り消せない時間の予約：取り消し不可の設定（-1）、または、選んだ開始時刻が、取り消せる期限（開始の◯分前）をすでに過ぎている
+  const cannotCancel = cancelDeadlineMin != null && (cancelDeadlineMin === -1 || startMs - cancelDeadlineMin * 60_000 <= Date.now());
   const [copied, setCopied] = useState<"" | "ok" | "ng">("");
   const [canShare, setCanShare] = useState(false);
   useEffect(() => { setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function"); }, []);
@@ -94,7 +99,8 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
       if (remember) saveRemembered({ name: name.trim(), contact: contact.trim(), people, email: customerMail ? email.trim() : "" }); else clearRemembered();
       // 取り消しコード（この応答で1回だけ返る）。「この端末に覚える」にチェックがあるときだけ、この端末に保存する（共用の端末で、ほかの人に取り消されないように）
       const row = (Array.isArray(created) ? created[0] : null) as { cancel_code?: string | null; cancel_allowed?: boolean; cancel_deadline?: string | null } | null;
-      const code = row?.cancel_allowed && row.cancel_code ? row.cancel_code : null;
+      // 取り消せるのは、サーバーが許し、かつ、期限（開始の◯分前）をまだ過ぎていないとき。過ぎていれば、リンクも期限も出さない
+      const code = row?.cancel_allowed && row.cancel_code && row.cancel_deadline && Date.parse(row.cancel_deadline) > Date.now() ? row.cancel_code : null;
       if (remember && code) addMyBooking({ code, start_at: toISO(selection.date, start), end_at: toISO(selection.date, end), room: room.name, people, deadline: row?.cancel_deadline ?? null });
       // 完了画面の料金は、予約した内容で取り直す（人数・時間を変えた直後でも古い金額を出さない）
       const q = await supabase.rpc("public_quote", {
@@ -130,6 +136,10 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
               return pp && <Row k="1人あたり" v={`${pp.exact ? "" : "約 "}${yen(pp.amount)}（税込${pp.exact ? "" : "・端数は切り上げ"}）`} />;
             })()}
           </dl>
+          {!done.code && <div className="mt-5 space-y-2 border-l-2 border-neutral-400 bg-neutral-50 px-3 py-2.5 text-[15px] text-neutral-800" data-testid="no-cancel-notice">
+              <p>この予約は、取り消しができません。ご都合が悪くなったときは、お店にご連絡ください。</p>
+              {lineHref(LINE_ADD_URL) && <a href={lineHref(LINE_ADD_URL)!} target="_blank" rel="noopener noreferrer" data-testid="no-cancel-line" className="inline-block text-sm font-semibold text-accent underline underline-offset-4">公式LINE 友だち追加</a>}
+            </div>}
           {done.code && (() => {
             const url = `${window.location.origin}/cancel#${done.code}`;
             const dl = done.deadline ? fromISO(done.deadline) : null;
@@ -141,18 +151,18 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
             };
             return (
               <div className="mt-5 space-y-2 border border-neutral-200 p-4" data-testid="cancel-link-box">
-                <p className="font-semibold">この予約を取り消すリンク</p>
-                <input readOnly value={url} aria-label="取り消しリンク" data-testid="cancel-link" onFocus={(e) => e.currentTarget.select()}
+                <p className="font-semibold">予約の確認・取り消しページ</p>
+                <input readOnly value={url} aria-label="予約の確認・取り消しページのリンク" data-testid="cancel-link" onFocus={(e) => e.currentTarget.select()}
                   className="h-11 w-full rounded-sm border border-neutral-300 bg-neutral-50 px-2 text-xs" />
                 <div className="flex gap-2">
-                  <button type="button" onClick={copy} data-testid="cancel-copy" className="h-11 flex-1 rounded-sm border border-neutral-300 text-sm font-semibold active:bg-neutral-100">リンクをコピー</button>
-                  {canShare && <button type="button" data-testid="cancel-share" onClick={() => { navigator.share({ title: "予約の取り消しリンク", url }).catch(() => {}); }}
+                  <button type="button" onClick={copy} data-testid="cancel-copy" className="h-11 flex-1 rounded-sm border border-neutral-300 text-sm font-semibold active:bg-neutral-100">このページのリンクをコピー</button>
+                  {canShare && <button type="button" data-testid="cancel-share" onClick={() => { navigator.share({ title: "予約の確認・取り消しページ", url }).catch(() => {}); }}
                     className="h-11 flex-1 rounded-sm border border-neutral-300 text-sm font-semibold active:bg-neutral-100">共有</button>}
                 </div>
                 {copied === "ok" && <p className="text-xs text-accent" role="status" data-testid="cancel-copied">コピーしました</p>}
                 {copied === "ng" && <p className="text-xs text-red-700" role="status">コピーできませんでした。上のリンクを長押しして、コピーしてください。</p>}
                 {dl && <p className="text-sm tabular-nums" data-testid="cancel-deadline">取り消せる期限：{fmtDate(dl.date)} {fmtMin(dl.min)} まで</p>}
-                <p className="text-xs leading-relaxed text-red-800">このリンクを知っている人は、予約を取り消せます。人に見せないでください。スクリーンショットなどで残しておいてください。</p>
+                <p className="text-xs leading-relaxed text-red-800">このリンクを知っている人は、予約を取り消せます。人に見せないでください。スクリーンショットなどで残しておくと、あとで見られます。</p>
               </div>
             );
           })()}
@@ -221,24 +231,24 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
             <input value={name} onChange={(e) => setName(e.target.value)} maxLength={50} autoComplete="name"
               className={input} placeholder="十字 太郎" />
           </label>
-          <label className="mt-4 block">
-            <span className={labelCls}>連絡先（電話番号 または LINEの名前）<span className="ml-1 text-xs font-normal text-neutral-500">任意</span></span>
-            <input value={contact} onChange={(e) => setContact(e.target.value)} maxLength={100} autoComplete="tel" inputMode="text"
-              className={input} placeholder="090-1234-5678 または LINE の名前" aria-describedby="contact-hint" />
-            <span id="contact-hint" className="mt-1 block text-xs text-neutral-500">電話番号、または、お店の公式LINEの友だちになっている場合はLINEの名前（任意）。取り消しなどのご連絡に使います。お店の人だけが見られます。</span>
-          </label>
           {customerMail && (
             <label className="mt-4 block">
               <span className={labelCls}>メールアドレス<span className="ml-1 text-xs font-normal text-neutral-500">任意</span></span>
               <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} maxLength={100} autoComplete="email" inputMode="email"
                 className={input} placeholder="example@example.com" aria-describedby="email-hint" />
-              <span id="email-hint" className="mt-1 block text-xs text-neutral-500">入れると、取り消しリンクをメールでお送りします</span>
+              <span id="email-hint" className="mt-1 block text-xs text-neutral-500">予約の確認と、取り消しのリンクをお送りします（任意）</span>
             </label>
           )}
+          <label className="mt-4 block">
+            <span className={labelCls}>連絡先（電話番号 または LINEの名前）<span className="ml-1 text-xs font-normal text-neutral-500">任意</span></span>
+            <input value={contact} onChange={(e) => setContact(e.target.value)} maxLength={100} autoComplete="tel" inputMode="text"
+              className={input} placeholder="090-1234-5678 または LINE の名前" aria-describedby="contact-hint" />
+            <span id="contact-hint" className="mt-1 block text-xs text-neutral-500">お店からのご連絡用（電話番号、または、公式LINEの友だちならLINEの名前）。お店の人だけが見られます。</span>
+          </label>
           <div className="mt-3 flex items-start gap-2 text-sm text-neutral-700">
             <input id="remember" type="checkbox" checked={remember} className="mt-0.5 size-5 shrink-0 accent-[#2f55c4]" data-testid="remember"
               onChange={(e) => { setRemember(e.target.checked); if (!e.target.checked) { clearRemembered(); clearMyBookings(); } }} />
-            <div><label htmlFor="remember">この端末に覚える</label><p className="text-xs text-neutral-500">名前・連絡先・人数{customerMail ? "・メールアドレス" : ""}と、取り消しリンクを、この端末の中にだけ保存します。次から入力を省け、「あなたの予約」から取り消せます（外すと消えます。共用の端末では、チェックを外してください）</p></div>
+            <div><label htmlFor="remember">この端末に覚える</label><p className="text-xs text-neutral-500">名前・連絡先・人数{customerMail ? "・メールアドレス" : ""}と、予約の確認・取り消しページのリンクを、この端末の中にだけ保存します。次から入力を省け、「あなたの予約」から取り消せます（外すと消えます。共用の端末では、チェックを外してください）</p></div>
           </div>
           <label className="mt-4 block">
             <span className={labelCls}>学校名</span>
@@ -273,6 +283,11 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
           )}
 
           {error && <p className="mt-4 border-l-2 border-red-600 bg-red-50 px-3 py-2 text-[15px] text-red-800" role="alert">{error}</p>}
+
+          {cannotCancel && <div className="mt-4 space-y-2 border-l-2 border-neutral-400 bg-neutral-50 px-3 py-2.5 text-[15px] text-neutral-800" data-testid="no-cancel-notice">
+              <p>この予約は、取り消しができません。ご都合が悪くなったときは、お店にご連絡ください。</p>
+              {lineHref(LINE_ADD_URL) && <a href={lineHref(LINE_ADD_URL)!} target="_blank" rel="noopener noreferrer" data-testid="no-cancel-line" className="inline-block text-sm font-semibold text-accent underline underline-offset-4">公式LINE 友だち追加</a>}
+            </div>}
 
           <button type="submit" disabled={sending}
             className="mt-6 h-12 w-full rounded-sm bg-accent text-base font-semibold text-white tabular-nums active:bg-[#2647a8] disabled:opacity-60">

@@ -120,7 +120,7 @@ export default function NotifyTab({ onChanged }: { onChanged?: () => void }) {
         {n.customer_mail_enabled !== undefined && (
           <>
             <h3 className="pt-2 font-bold">お客さん向けの確認メール</h3>
-            <p className="text-xs text-neutral-500">予約フォームの「メールアドレス（任意）」に入れたお客さんへ、予約の内容と取り消しリンクをメールでお送りします（1つの予約につき1通）。</p>
+            <p className="text-xs text-neutral-500">予約フォームの「メールアドレス（任意）」に入れたお客さんへ、予約の内容と、予約の確認・取り消しページへのリンクをメールでお送りします（1つの予約につき1通）。</p>
             <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" aria-label="お客さん向けの確認メールをオンにする" checked={n.customer_mail_enabled} onChange={(e) => setN({ ...n, customer_mail_enabled: e.target.checked })} className="mt-0.5 size-5 shrink-0 accent-[#2f55c4]" />
               <span>お客さん向けの確認メールをオンにする<span className="block text-xs text-neutral-500">ドメインの確認（DNS の設定）が終わるまで、オフのままにしてください。オフの間は、メールは送らず、予約フォームにメールアドレスの欄も出ません。</span></span>
@@ -128,7 +128,7 @@ export default function NotifyTab({ onChanged }: { onChanged?: () => void }) {
             <Field label="お客さん向けメールの1時間の上限（通）" hint="これを超えたら、お客さん向けのメールは止めます（予約は通ります）。同じ接続元は1時間5通、同じ宛先は1日3通までです">
               <input aria-label="お客さん向けメールの1時間の上限" type="number" min={1} max={1000} inputMode="numeric" value={n.customer_mail_per_hour ?? 20} onChange={(e) => setN({ ...n, customer_mail_per_hour: Number(e.target.value) })} className={`${inputCls} tabular-nums`} />
             </Field>
-            <Field label="お店のサイトのアドレス" hint="確認メールの取り消しリンクに使います（最後に「/」は付けません）">
+            <Field label="お店のサイトのアドレス" hint="確認メールの「予約の確認・取り消しページ」のリンクに使います（最後に「/」は付けません）">
               <input aria-label="お店のサイトのアドレス" value={n.site_url ?? ""} maxLength={200} onChange={(e) => setN({ ...n, site_url: e.target.value })} className={inputCls} />
             </Field>
           </>
@@ -141,7 +141,7 @@ export default function NotifyTab({ onChanged }: { onChanged?: () => void }) {
         {lim.cancel_deadline_min !== undefined && (
           <>
             <h3 className="pt-2 font-bold">お客さんによる取り消し</h3>
-            <Field label="取り消せる期限（利用開始の何分前まで）" hint="120＝利用開始の2時間前まで（既定）。0＝利用開始までいつでも。-1＝お客さんは取り消せない（予約完了の画面にも、取り消しリンクを出しません）。期限を過ぎると、「お店にご連絡ください」と公式LINEを案内します">
+            <Field label="取り消せる期限（利用開始の何分前まで）" hint="120＝利用開始の2時間前まで（既定）。0＝利用開始までいつでも。-1＝お客さんは取り消せない（予約完了の画面にも、予約の確認・取り消しページのリンクを出しません。予約フォームには「取り消しができません」と案内します）。期限を過ぎると、「お店にご連絡ください」と公式LINEを案内します">
               <input aria-label="取り消せる期限" type="number" min={-1} max={43200} inputMode="numeric" value={lim.cancel_deadline_min} onChange={(e) => setLim({ ...lim, cancel_deadline_min: Number(e.target.value) })} className={`${inputCls} tabular-nums`} />
             </Field>
             {numLim("cancel_try_hour", "同じ接続元から、取り消しの確認に失敗できる回数（1時間）", "コードの総当たりを防ぐための上限です。コードを正しく使っていれば、失敗しません（既定 10回）")}

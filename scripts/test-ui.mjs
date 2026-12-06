@@ -39,7 +39,7 @@ const LINE_MSG = "駐車場は定期レッスンが優先となりますので�
 /** 一般の料金（税込）：有料の設定なら 1時間 1,000円＋税。PRICE_ON=false で「無料の設定」（null が返る） */
 let PRICE_ON = true;
 const CODE = "0123456789abcdef".repeat(4);   // 取り消しコード（テスト用）
-let CANCEL_ON = true, CUSTOMER_MAIL = false;
+let CANCEL_ON = true, CUSTOMER_MAIL = false, CANCEL_MIN = 120;   // CANCEL_MIN：取り消せる期限（利用開始の何分前まで。-1＝取り消し不可）
 async function open(ctxOpts, path = "/", now = NOW, info = LESSON_INFO, before = null) {
   const ctx = await browser.newContext({ ...ctxOpts, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
   const page = await ctx.newPage();
@@ -53,9 +53,10 @@ async function open(ctxOpts, path = "/", now = NOW, info = LESSON_INFO, before =
   // 予約の作成（create_reservation_v2）：取り消しコード（CODE）つきで返す。CANCEL_ON=false は「取り消し不可」の設定
   await page.route(/\/rest\/v1\/rpc\/create_reservation/, (r) => {
     const b = r.request().postDataJSON();
-    r.fulfill({ json: [{ new_id: 123, cancel_code: CANCEL_ON ? CODE : null, cancel_allowed: CANCEL_ON, cancel_deadline: CANCEL_ON ? new Date(Date.parse(b.p_start_at) - 120 * 60e3).toISOString() : null }] });
+    const ok = CANCEL_ON && CANCEL_MIN !== -1;   // 取り消し不可（-1）のときは、サーバーはコードを返さない
+    r.fulfill({ json: [{ new_id: 123, cancel_code: ok ? CODE : null, cancel_allowed: ok, cancel_deadline: ok ? new Date(Date.parse(b.p_start_at) - Math.max(0, CANCEL_MIN) * 60e3).toISOString() : null }] });
   });
-  await page.route(/\/rest\/v1\/rpc\/public_config/, (r) => r.fulfill({ json: { customer_mail: CUSTOMER_MAIL, cancel_enabled: true } }));
+  await page.route(/\/rest\/v1\/rpc\/public_config/, (r) => r.fulfill({ json: { customer_mail: CUSTOMER_MAIL, cancel_enabled: CANCEL_MIN !== -1, cancel_deadline_min: CANCEL_MIN } }));
   await page.route(/\/rest\/v1\/rpc\/public_lesson_info/, (r) => info === null
     ? r.fulfill({ status: 404, json: { code: "PGRST202", message: "Could not find the function" } }) : r.fulfill({ json: info }));
   await page.route(/\/rest\/v1\/rooms/, (r) => r.fulfill({ json: ROOMS }));
@@ -1545,8 +1546,8 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   const openForm = async (time) => { const p = await pubPoint(page, 1, time); await page.mouse.click(p.x, p.y); await page.waitForTimeout(400); };
   await openForm("14:00");
   const ci = dlg.getByLabel(/連絡先/);
-  check("予約フォームに「連絡先」の欄があり、説明は「電話番号、または、お店の公式LINEの友だちになっている場合はLINEの名前（任意）。取り消しなどのご連絡に使います。お店の人だけが見られます。」",
-    await ci.count() === 1 && ((await dlg.locator("#contact-hint").textContent()) ?? "").trim() === "電話番号、または、お店の公式LINEの友だちになっている場合はLINEの名前（任意）。取り消しなどのご連絡に使います。お店の人だけが見られます。" && (await ci.getAttribute("maxlength")) === "100");
+  check("予約フォームに「連絡先」の欄があり、説明は「お店からのご連絡用（電話番号、または、公式LINEの友だちならLINEの名前）。お店の人だけが見られます。」",
+    await ci.count() === 1 && ((await dlg.locator("#contact-hint").textContent()) ?? "").trim() === "お店からのご連絡用（電話番号、または、公式LINEの友だちならLINEの名前）。お店の人だけが見られます。" && (await ci.getAttribute("maxlength")) === "100");
   check("ブラウザの自動入力が効くように、名前は autocomplete=name、連絡先は autocomplete=tel", (await dlg.getByPlaceholder("十字 太郎").getAttribute("autocomplete")) === "name" && (await ci.getAttribute("autocomplete")) === "tel");
   const rm = dlg.getByTestId("remember");
   check("「この端末に覚える」のチェックがある（初期はオン）", await rm.isChecked());
@@ -2198,7 +2199,7 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   await page.mouse.click(p.x, p.y);
   await page.waitForTimeout(400);
   check("連絡先の欄の名前は「連絡先（電話番号 または LINEの名前）」で、任意。説明文は今のまま", ((await dlg.locator('label:has(input[autocomplete="tel"]) > span').first().textContent()) ?? "").includes("連絡先（電話番号 または LINEの名前）")
-    && ((await dlg.locator("#contact-hint").textContent()) ?? "").trim() === "電話番号、または、お店の公式LINEの友だちになっている場合はLINEの名前（任意）。取り消しなどのご連絡に使います。お店の人だけが見られます。");
+    && ((await dlg.locator("#contact-hint").textContent()) ?? "").trim() === "お店からのご連絡用（電話番号、または、公式LINEの友だちならLINEの名前）。お店の人だけが見られます。");
   check("1人のときは、「1人あたり」は出ない（総額だけ）", await dlg.getByTestId("per-person").count() === 0 && ((await dlg.getByTestId("public-price").textContent()) ?? "").includes("¥1,100"));
   await dlg.getByLabel("人数").selectOption("2");
   await page.waitForTimeout(500);
@@ -2254,12 +2255,13 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   await dlg.getByRole("button", { name: /で予約する/ }).click();
   await page.waitForTimeout(600);
   const link = `${new URL(url).origin}/cancel#${CODE}`;
-  check("完了画面に「この予約を取り消すリンク」が出る（コピーできる形）", ((await dlg.getByTestId("cancel-link-box").textContent()) ?? "").includes("この予約を取り消すリンク") && (await dlg.getByTestId("cancel-link").inputValue()) === link, await dlg.getByTestId("cancel-link").inputValue());
-  check("取り消せる期限（11月27日(金) 12:00 まで）と、「このリンクを知っている人は、予約を取り消せます。人に見せないでください。スクリーンショットなどで残しておいてください」が書いてある",
-    ((await dlg.getByTestId("cancel-deadline").textContent()) ?? "").includes("取り消せる期限：11月27日(金) 12:00 まで") && ((await dlg.getByTestId("cancel-link-box").textContent()) ?? "").includes("このリンクを知っている人は、予約を取り消せます。人に見せないでください。スクリーンショットなどで残しておいてください。"));
+  check("完了画面に「予約の確認・取り消しページ」のリンクが出る（コピーできる形）", ((await dlg.getByTestId("cancel-link-box").textContent()) ?? "").includes("予約の確認・取り消しページ") && !((await dlg.getByTestId("cancel-link-box").textContent()) ?? "").includes("この予約を取り消すリンク") && (await dlg.getByTestId("cancel-link").inputValue()) === link, await dlg.getByTestId("cancel-link").inputValue());
+  check("取り消せる期限（11月27日(金) 12:00 まで）と、「このリンクを知っている人は、予約を取り消せます。人に見せないでください。スクリーンショットなどで残しておくと、あとで見られます。」が書いてある",
+    ((await dlg.getByTestId("cancel-deadline").textContent()) ?? "").includes("取り消せる期限：11月27日(金) 12:00 まで") && ((await dlg.getByTestId("cancel-link-box").textContent()) ?? "").includes("このリンクを知っている人は、予約を取り消せます。人に見せないでください。スクリーンショットなどで残しておくと、あとで見られます。"));
   await dlg.getByTestId("cancel-copy").click();
   await page.waitForTimeout(300);
-  check("「リンクをコピー」で、リンクがクリップボードに入り、「コピーしました」と出る", (await page.evaluate(() => navigator.clipboard.readText())) === link && await dlg.getByTestId("cancel-copied").count() === 1);
+  check("「このページのリンクをコピー」で、リンクがクリップボードに入り、「コピーしました」と出る（ボタンの名前も確かめる）", ((await dlg.getByTestId("cancel-copy").textContent()) ?? "").trim() === "このページのリンクをコピー" && (await page.evaluate(() => navigator.clipboard.readText())) === link && await dlg.getByTestId("cancel-copied").count() === 1);
+  check("（上の続き）", (await page.evaluate(() => navigator.clipboard.readText())) === link && await dlg.getByTestId("cancel-copied").count() === 1);
   await dlg.getByTestId("cancel-share").click();
   await page.waitForTimeout(200);
   check("共有できる端末では「共有」ボタンが出て、押すとリンクを共有に渡す", (await page.evaluate(() => window.__shared?.url)) === link);
@@ -2290,7 +2292,7 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   await dlg.getByPlaceholder("十字 太郎").fill("取り消し 不可");
   await dlg.getByRole("button", { name: /で予約する/ }).click();
   await page.waitForTimeout(600);
-  check("取り消し不可の設定のときは、取り消しリンクを出さず、何も保存しない。公式LINEの案内は出る", await dlg.getByTestId("cancel-link-box").count() === 0 && (await page.evaluate((k) => localStorage.getItem(k), STORE_KEY)) === null && await dlg.getByTestId("line-invite").count() === 1);
+  check("取り消し不可の設定のときは、確認・取り消しページのリンクを出さず、何も保存しない。「この予約は、取り消しができません。ご都合が悪くなったときは、お店にご連絡ください。」と公式LINEの案内が出る", await dlg.getByTestId("cancel-link-box").count() === 0 && ((await dlg.getByTestId("no-cancel-notice").textContent()) ?? "").includes("この予約は、取り消しができません。ご都合が悪くなったときは、お店にご連絡ください。") && (await dlg.getByTestId("no-cancel-line").getAttribute("href")) === "https://line.me/R/ti/p/@193zuazn" && (await page.evaluate((k) => localStorage.getItem(k), STORE_KEY)) === null && await dlg.getByTestId("line-invite").count() === 1);
   CANCEL_ON = true;
   await ctx.close();
 }
@@ -2425,7 +2427,7 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   await o.page.mouse.click(p3.x, p3.y);
   await o.page.waitForTimeout(400);
   const em = d2.getByLabel("メールアドレス");
-  check("オンのときは、「メールアドレス（任意）」の欄が出る。説明は「入れると、取り消しリンクをメールでお送りします」。autocomplete=email", await em.count() === 1 && ((await d2.textContent()) ?? "").includes("入れると、取り消しリンクをメールでお送りします") && (await em.getAttribute("autocomplete")) === "email" && (await em.getAttribute("maxlength")) === "100");
+  check("オンのときは、「メールアドレス（任意）」の欄が出る。説明は「予約の確認と、取り消しのリンクをお送りします（任意）」。連絡先より上にある。autocomplete=email", await em.count() === 1 && ((await d2.textContent()) ?? "").includes("予約の確認と、取り消しのリンクをお送りします（任意）") && (await em.boundingBox()).y < (await d2.getByLabel(/連絡先/).boundingBox()).y && (await em.getAttribute("autocomplete")) === "email" && (await em.getAttribute("maxlength")) === "100");
   await d2.getByPlaceholder("十字 太郎").fill("メール 花子");
   await em.fill("hanako@example.test");
   await d2.getByRole("button", { name: /で予約する/ }).click();
@@ -2472,6 +2474,69 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   await form.getByRole("button", { name: "保存" }).click();
   const nb = (await np).postDataJSON(), sb2 = (await sp).postDataJSON();
   check("保存すると、お客さん向けメールのスイッチ・1時間の上限と、取り消せる期限（-1＝取り消し不可）が保存される", nb.customer_mail_enabled === true && nb.customer_mail_per_hour === 20 && sb2.cancel_deadline_min === -1 && sb2.cancel_try_hour === 10, JSON.stringify([nb, sb2]).slice(0, 200));
+  await ctx.close();
+}
+
+
+// ───────── 取り消せない時間の予約の案内（期限を過ぎている・取り消し不可）と、文言 ─────────
+{
+  const { ctx, page } = await open({ viewport: { width: 1366, height: 900 } });
+  console.log("--- 一般の画面：取り消せない時間の予約の案内");
+  const dlg = page.getByRole("dialog");
+  const open1 = async (time) => { const p = await pubPoint(page, 1, time); await page.mouse.click(p.x, p.y); await page.waitForTimeout(400); };
+  // いまは 9:00。期限は開始の2時間前：開始が 11:00 より前なら、すでに期限を過ぎている（10:00 の予約は、取り消せない）
+  await open1("10:00");
+  const nc = dlg.getByTestId("no-cancel-notice");
+  check("選んだ開始時刻（10:00）が、取り消せる期限（開始の2時間前＝8:00）をすでに過ぎているときは、送信ボタンの上に「この予約は、取り消しができません。ご都合が悪くなったときは、お店にご連絡ください。」と公式LINEのリンクが出る",
+    ((await nc.textContent()) ?? "").includes("この予約は、取り消しができません。ご都合が悪くなったときは、お店にご連絡ください。") && (await dlg.getByTestId("no-cancel-line").getAttribute("href")) === "https://line.me/R/ti/p/@193zuazn"
+    && (await dlg.getByTestId("no-cancel-line").getAttribute("rel")) === "noopener noreferrer" && (await nc.boundingBox()).y < (await dlg.getByRole("button", { name: /で予約する/ }).boundingBox()).y);
+  await dlg.getByPlaceholder("十字 太郎").fill("期限 すぎ");
+  await dlg.getByRole("button", { name: /で予約する/ }).click();
+  await page.waitForTimeout(600);
+  check("予約完了の画面でも、期限を過ぎているときは、リンク・期限は出さず、同じ案内を出す。何も保存しない",
+    await dlg.getByTestId("cancel-link-box").count() === 0 && await dlg.getByTestId("cancel-deadline").count() === 0 && ((await dlg.getByTestId("no-cancel-notice").textContent()) ?? "").includes("この予約は、取り消しができません。")
+    && (await page.evaluate((k) => localStorage.getItem(k), STORE_KEY)) === null);
+  await closeSheet(page);
+  await open1("14:00");
+  check("開始が期限より先（14:00・期限は12:00）なら、案内は出ない", await dlg.getByTestId("no-cancel-notice").count() === 0);
+  // 開始を動かすと、案内が切り替わる（− / ＋ は15分ずつ）
+  await ctx.close();
+}
+{
+  CANCEL_MIN = -1;
+  const { ctx, page } = await open({ viewport: { width: 1366, height: 900 } });
+  const dlg = page.getByRole("dialog");
+  const p = await pubPoint(page, 1, "14:00");
+  await page.mouse.click(p.x, p.y);
+  await page.waitForTimeout(400);
+  check("取り消し不可の設定（-1）のときは、いつの予約でも、フォームに「この予約は、取り消しができません。」の案内が出る", await dlg.getByTestId("no-cancel-notice").count() === 1);
+  await dlg.getByPlaceholder("十字 太郎").fill("取り消し 不可");
+  await dlg.getByRole("button", { name: /で予約する/ }).click();
+  await page.waitForTimeout(600);
+  check("取り消し不可の設定のとき、完了画面でも、リンクは出さず同じ案内を出す", await dlg.getByTestId("cancel-link-box").count() === 0 && await dlg.getByTestId("no-cancel-notice").count() === 1);
+  CANCEL_MIN = 120;
+  await ctx.close();
+}
+{
+  // 設定が読めないとき（migration 026 の前など）は、案内を出さない（取り消せるものとして扱う）
+  const { ctx, page } = await open({ viewport: { width: 1366, height: 900 } });
+  await page.route(/\/rest\/v1\/rpc\/public_config/, (r) => r.fulfill({ status: 404, json: { code: "PGRST202", message: "not found" } }));
+  await page.reload({ waitUntil: "networkidle" });
+  const p = await pubPoint(page, 1, "10:00");
+  await page.mouse.click(p.x, p.y);
+  await page.waitForTimeout(400);
+  check("取り消せる期限が読めないときは、「取り消しができません」の案内は出さない（勝手に断らない）", await page.getByRole("dialog").getByTestId("no-cancel-notice").count() === 0);
+  await ctx.close();
+}
+{
+  // メール欄がオフのときの連絡先の文言／「あなたの予約」の確認・取り消しページ
+  const store = JSON.stringify([MYB()]);
+  const { ctx, page } = await open({ viewport: { width: 1366, height: 900 } }, "/", NOW, LESSON_INFO, (pg) =>
+    pg.addInitScript(([k, v]) => { localStorage.setItem(k, v); }, [STORE_KEY, store]));
+  const lk = page.getByTestId("my-page-link");
+  check("「あなたの予約」の各行に「予約の確認・取り消しページ」へのリンクがある（新しいタブ・noopener noreferrer）", (await lk.textContent())?.trim() === "予約の確認・取り消しページ" && (await lk.getAttribute("href")) === `/cancel#${CODE}` && (await lk.getAttribute("target")) === "_blank" && (await lk.getAttribute("rel")) === "noopener noreferrer");
+  await page.goto(`${url}/cancel#${CODE}`, { waitUntil: "networkidle" });
+  check("/cancel のタイトルと見出しが「予約の確認・取り消しページ」", (await page.title()).includes("予約の確認・取り消しページ") && ((await page.locator("h1").textContent()) ?? "").includes("予約の確認・取り消しページ"));
   await ctx.close();
 }
 

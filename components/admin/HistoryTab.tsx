@@ -70,7 +70,7 @@ export default function HistoryTab({ rooms }: { rooms: RoomRow[] }) {
     if (k === "source") return sourceLabel(String(v));
     if (k === "unit") return v === "hour" ? "1時間あたり" : "1回あたり";
     if (k === "deleted_at") return "削除";
-    if (k === "cancelled_by") return v === "customer" ? "お客さん（取り消しリンク）" : v === "admin" ? "お店" : String(v);
+    if (k === "cancelled_by") return v === "customer" ? "お客さん（予約の確認・取り消しページ）" : v === "admin" ? "お店" : String(v);
     if (k === "purpose") return ({ repair: "修理の相談", browse: "楽器を見たい", trial: "試奏したい", other: "その他" } as Record<string, string>)[String(v)] ?? String(v);
     if (k === "cars") return v === 0 ? "なし" : `${v}台`;
     if (k === "stay_minutes") return `${v}分`;
