@@ -274,7 +274,7 @@ if (!has004) {
     check("キャンセルした枠は空き状況から消える", (await ranges()) === "14:45-15:15,16:45-17:15", await ranges());
     r = await book("15:30", "16:00");
     check("空いた枠に一般の予約が入る", !r.error, desc(r));
-    r = await a.from("reservations").update({ status: "confirmed" }).eq("id", main?.id).select();
+    r = await a.from("reservations").update({ status: "confirmed" }).eq("id", main?.id).select("id");
     check("重なる予約があるとキャンセルの取り消しは拒否 (23P01)", r.error?.code === "23P01", desc(r));
     const blocker = (await a.from("reservations").select("id").eq("room_id", ROOM).eq("status", "confirmed").eq("start_at", at("15:30"))).data?.[0]?.id;
     await a.from("reservations").update({ status: "cancelled" }).eq("id", blocker);
@@ -349,7 +349,7 @@ if (!has004) {
       r = await a.from("reservations").update({ status: "used" }).eq("id", lesson).select("status");
       check("利用済みにできる", r.data?.[0]?.status === "used", desc(r));
       check("利用済みも時間を占める", (await ranges()).includes("10:00-11:00"), await ranges());
-      r = await a.from("reservations").update({ start_at: at("11:30"), end_at: at("12:30") }).eq("id", lesson).select();
+      r = await a.from("reservations").update({ start_at: at("11:30"), end_at: at("12:30") }).eq("id", lesson).select("id");
       check("ほかの予約に重なる時間への変更は拒否 (23P01)", r.error?.code === "23P01", desc(r));
       r = await a.from("reservations").update({ source: "x" }).eq("id", lesson).select();
       check("管理者でも流入元は書き換えられない", !!r.error, desc(r));
@@ -1271,7 +1271,7 @@ if (!has004) {
           check("定期レッスンの登録でも、同じ時間の単発の台数を数える（その日だけ「駐車場が上限を超えます」。ほかの週は登録できる）", !r.error && hit && !hit.ok && (hit.reason ?? "").startsWith("駐車場")
             && (r.data ?? []).filter((x) => x.day !== dS).length === 2 && (r.data ?? []).filter((x) => x.day !== dS).every((x) => x.ok), (r.data ?? []).map((x) => `${x.day.slice(5)}:${x.ok ? "○" : "×"}`).join(" "));
         }
-        r = await a.from("reservations").update({ parking: lim }).eq("id", s2).select();
+        r = await a.from("reservations").update({ parking: lim }).eq("id", s2).select("id");
         check("あとから台数を増やして上限を超える変更も拒否 (PK001)", r.error?.code === "PK001", desc(r));
 
         // 一般の画面の案内：単発の台数も入る。部屋の前後の余白（グレー）は定期レッスンだけのまま
@@ -1451,7 +1451,7 @@ if (!has004) {
         check("空白だけの連絡先は「なし」として予約できる", !r.error && (await row(r.data)) === null, desc(r));
         r = await bookC(...T(3), null);
         check("連絡先を送らなくても予約できる", !r.error && (await row(r.data)) === null, desc(r));
-        r = await a.from("reservations").update({ contact: "う".repeat(101) }).eq("id", cid).select();
+        r = await a.from("reservations").update({ contact: "う".repeat(101) }).eq("id", cid).select("id");
         check("管理者が直接入れる場合も100文字まで（101文字は拒否 23514）", r.error?.code === "23514", desc(r));
         r = await sb.from("reservations").update({ contact: "x" }).eq("id", cid).select();
         check("一般の人は、予約の連絡先を書き換えられない", denied(r), desc(r));
@@ -1753,13 +1753,13 @@ if (!has004) {
             await u15.auth.signOut();
 
             // 総当たり対策：接続元ごとの失敗の回数
-            await setS({ cancel_try_hour: 2 });
+            await setS({ cancel_try_hour: 1 });   // ここまでに、合わないコードで何度か失敗している（その分が数に入る）ので、1回に絞れば、上限に達した状態になる
             const t1 = await sb.rpc("public_reservation_by_token", { p_token: "3".repeat(64) });
             const t2 = await sb.rpc("public_cancel_by_token", { p_token: "4".repeat(64) });
-            const t3 = await sb.rpc("public_reservation_by_token", { p_token: "5".repeat(64) });
-            check("コードが合わない確認・取り消しが、1時間に決まった回数（ここでは2回）を超えると、断られる（しばらく時間をおく）", !t1.error && !t2.error && /しばらく時間をおいて/.test(t3.error?.message ?? ""), desc(t3));
+            const t3 = await sb.rpc("public_reservation_by_token", { p_token: A.cancel_code });
+            check("コードが合わない確認・取り消しが、1時間に決まった回数を超えると、断られる（しばらく時間をおく）。確認も取り消しも同じ", /しばらく時間をおいて/.test(t1.error?.message ?? "") && /しばらく時間をおいて/.test(t2.error?.message ?? ""), desc(t1));
             const t4 = await sb.rpc("public_cancel_by_token", { p_token: A.cancel_code });
-            check("上限に達している間は、正しいコードでも、確認・取り消しは断られる（総当たりの道を塞ぐ）", /しばらく時間をおいて/.test(t4.error?.message ?? ""), desc(t4));
+            check("上限に達している間は、正しいコードでも、確認・取り消しは断られる（総当たりの道を塞ぐ）", /しばらく時間をおいて/.test(t3.error?.message ?? "") && /しばらく時間をおいて/.test(t4.error?.message ?? ""), desc(t4));
             await setS({ cancel_try_hour: 100000 });
             r = await sb.rpc("public_reservation_by_token", { p_token: A.cancel_code });
             check("上限を戻すと、正しいコードで確認できる", !r.error && (r.data ?? []).length === 1, desc(r));
