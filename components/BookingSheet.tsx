@@ -2,8 +2,9 @@
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { clearRemembered, loadRemembered, saveRemembered } from "@/lib/remember";
+import { addMyBooking, clearMyBookings } from "@/lib/myBookings";
 import { LINE_ADD_URL, lineHref, perPerson } from "@/lib/shop";
-import { fmtDate, toISO } from "@/lib/date";
+import { fmtDate, fromISO, toISO } from "@/lib/date";
 import { fmtLen, fmtMin, type Room, type Selection } from "@/lib/types";
 import { STEP, endOptions, maxEnd, moveStart, startOptions, type Busy } from "@/lib/slots";
 import BottomSheet from "@/components/BottomSheet";
@@ -23,24 +24,30 @@ type Props = {
   parkingBusy?: Span[] | null;
   /** 入口から2階までの行き方（写真があるときだけ渡される） */
   onGuide?: () => void;
+  /** お客さん向けの確認メール（customer_mail_enabled）が使えるか。false のときは、メールアドレスの欄を出さない */
+  customerMail?: boolean;
 };
 
 const input = "h-12 w-full rounded-sm border border-neutral-300 bg-white px-3 text-[17px] outline-none placeholder:text-neutral-400 focus:border-accent focus:ring-1 focus:ring-accent";
 const labelCls = "mb-1.5 block text-sm font-semibold text-neutral-700";
 const PRESETS = [30, 60, 90, 120, 180];
 
-export default function BookingSheet({ selection, busy, range, room, source, onChange, onClose, onBooked, parkingBusy = null, onGuide }: Props) {
+export default function BookingSheet({ selection, busy, range, room, source, onChange, onClose, onBooked, parkingBusy = null, onGuide, customerMail = false }: Props) {
   // この端末に覚えた名前・連絡先・人数を最初から入れる（サーバーには送らない。使えない環境では空のまま）
   const saved = useRef(loadRemembered());
   const [name, setName] = useState(saved.current?.name ?? "");
   const [contact, setContact] = useState(saved.current?.contact ?? "");
+  const [email, setEmail] = useState(saved.current?.email ?? "");
   const [remember, setRemember] = useState(true);
   const [school, setSchool] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [people, setPeople] = useState(saved.current?.people ?? 1);
   const maxPeople = room.capacity ?? 10;
-  const [done, setDone] = useState<{ sel: Selection; room: Room; price: number | null; people: number } | null>(null);
+  const [done, setDone] = useState<{ sel: Selection; room: Room; price: number | null; people: number; code: string | null; deadline: string | null; mailed: boolean } | null>(null);
+  const [copied, setCopied] = useState<"" | "ok" | "ng">("");
+  const [canShare, setCanShare] = useState(false);
+  useEffect(() => { setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function"); }, []);
   const [price, setPrice] = useState<number | null>(null);
   const { start, end } = selection;
   const len = end - start;
@@ -75,24 +82,29 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
     if (!name.trim()) return setError("名前を入力してください");
     setSending(true);
     setError("");
-    const { error } = await supabase.rpc("create_reservation", {
+    const { data: created, error } = await supabase.rpc("create_reservation_v2", {
       p_room_id: selection.roomId,
       p_start_at: toISO(selection.date, start), p_end_at: toISO(selection.date, end),
       p_name: name, p_school: school, p_source: source, p_people: people, p_contact: contact.trim() || null,
+      p_email: customerMail && email.trim() ? email.trim() : null,
     });
     setSending(false);
     if (!error) {
       // 「この端末に覚える」にチェックがあれば保存、なければ消す（どちらも、この端末の中だけ）
-      if (remember) saveRemembered({ name: name.trim(), contact: contact.trim(), people }); else clearRemembered();
+      if (remember) saveRemembered({ name: name.trim(), contact: contact.trim(), people, email: customerMail ? email.trim() : "" }); else clearRemembered();
+      // 取り消しコード（この応答で1回だけ返る）。「この端末に覚える」にチェックがあるときだけ、この端末に保存する（共用の端末で、ほかの人に取り消されないように）
+      const row = (Array.isArray(created) ? created[0] : null) as { cancel_code?: string | null; cancel_allowed?: boolean; cancel_deadline?: string | null } | null;
+      const code = row?.cancel_allowed && row.cancel_code ? row.cancel_code : null;
+      if (remember && code) addMyBooking({ code, start_at: toISO(selection.date, start), end_at: toISO(selection.date, end), room: room.name, people, deadline: row?.cancel_deadline ?? null });
       // 完了画面の料金は、予約した内容で取り直す（人数・時間を変えた直後でも古い金額を出さない）
       const q = await supabase.rpc("public_quote", {
         p_room_id: selection.roomId, p_start_at: toISO(selection.date, start), p_end_at: toISO(selection.date, end), p_people: people });
-      setDone({ sel: selection, room, price: !q.error && typeof q.data === "number" ? q.data : null, people });
+      setDone({ sel: selection, room, price: !q.error && typeof q.data === "number" ? q.data : null, people, code, deadline: code ? (row?.cancel_deadline ?? null) : null, mailed: customerMail && !!email.trim() });
       onBooked();
       return;
     }
     if (error.code === "23P01" || error.code === "23505") setError("選んだ時間に、ちょうど別の予約が入りました。別の時間を選んでください。");
-    else if (error.code === "23514") setError("名前と学校名は50文字以内、連絡先は100文字以内で入力してください。");
+    else if (error.code === "23514") setError("名前と学校名は50文字以内、連絡先とメールアドレスは100文字以内で入力してください。");
     else if (error.code === "P0001") setError(error.message);
     else setError("予約できませんでした。通信状況を確認して、もう一度お試しください。");
   }
@@ -118,6 +130,33 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
               return pp && <Row k="1人あたり" v={`${pp.exact ? "" : "約 "}${yen(pp.amount)}（税込${pp.exact ? "" : "・端数は切り上げ"}）`} />;
             })()}
           </dl>
+          {done.code && (() => {
+            const url = `${window.location.origin}/cancel#${done.code}`;
+            const dl = done.deadline ? fromISO(done.deadline) : null;
+            const copy = async () => {
+              try { await navigator.clipboard.writeText(url); setCopied("ok"); }
+              catch {
+                try { const el = document.querySelector<HTMLInputElement>('[data-testid="cancel-link"]'); el?.select(); setCopied(document.execCommand("copy") ? "ok" : "ng"); } catch { setCopied("ng"); }
+              }
+            };
+            return (
+              <div className="mt-5 space-y-2 border border-neutral-200 p-4" data-testid="cancel-link-box">
+                <p className="font-semibold">この予約を取り消すリンク</p>
+                <input readOnly value={url} aria-label="取り消しリンク" data-testid="cancel-link" onFocus={(e) => e.currentTarget.select()}
+                  className="h-11 w-full rounded-sm border border-neutral-300 bg-neutral-50 px-2 text-xs" />
+                <div className="flex gap-2">
+                  <button type="button" onClick={copy} data-testid="cancel-copy" className="h-11 flex-1 rounded-sm border border-neutral-300 text-sm font-semibold active:bg-neutral-100">リンクをコピー</button>
+                  {canShare && <button type="button" data-testid="cancel-share" onClick={() => { navigator.share({ title: "予約の取り消しリンク", url }).catch(() => {}); }}
+                    className="h-11 flex-1 rounded-sm border border-neutral-300 text-sm font-semibold active:bg-neutral-100">共有</button>}
+                </div>
+                {copied === "ok" && <p className="text-xs text-accent" role="status" data-testid="cancel-copied">コピーしました</p>}
+                {copied === "ng" && <p className="text-xs text-red-700" role="status">コピーできませんでした。上のリンクを長押しして、コピーしてください。</p>}
+                {dl && <p className="text-sm tabular-nums" data-testid="cancel-deadline">取り消せる期限：{fmtDate(dl.date)} {fmtMin(dl.min)} まで</p>}
+                <p className="text-xs leading-relaxed text-red-800">このリンクを知っている人は、予約を取り消せます。人に見せないでください。スクリーンショットなどで残しておいてください。</p>
+              </div>
+            );
+          })()}
+          {done.mailed && <p className="mt-3 text-sm text-neutral-700" data-testid="mailed">確認メールをお送りします（届かないときは、迷惑メールのフォルダもご確認ください）。</p>}
           {lineHref(LINE_ADD_URL) && (
             <div className="mt-5 border border-neutral-200 p-4" data-testid="line-invite">
               <p className="text-[15px] leading-relaxed">公式LINEの友だちになっておくと、キャンセルなどのご連絡がLINEで届きます</p>
@@ -188,10 +227,18 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
               className={input} placeholder="090-1234-5678 または LINE の名前" aria-describedby="contact-hint" />
             <span id="contact-hint" className="mt-1 block text-xs text-neutral-500">電話番号、または、お店の公式LINEの友だちになっている場合はLINEの名前（任意）。取り消しなどのご連絡に使います。お店の人だけが見られます。</span>
           </label>
+          {customerMail && (
+            <label className="mt-4 block">
+              <span className={labelCls}>メールアドレス<span className="ml-1 text-xs font-normal text-neutral-500">任意</span></span>
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} maxLength={100} autoComplete="email" inputMode="email"
+                className={input} placeholder="example@example.com" aria-describedby="email-hint" />
+              <span id="email-hint" className="mt-1 block text-xs text-neutral-500">入れると、取り消しリンクをメールでお送りします</span>
+            </label>
+          )}
           <div className="mt-3 flex items-start gap-2 text-sm text-neutral-700">
             <input id="remember" type="checkbox" checked={remember} className="mt-0.5 size-5 shrink-0 accent-[#2f55c4]" data-testid="remember"
-              onChange={(e) => { setRemember(e.target.checked); if (!e.target.checked) clearRemembered(); }} />
-            <div><label htmlFor="remember">この端末に覚える</label><p className="text-xs text-neutral-500">名前・連絡先・人数だけ。この端末の中にだけ保存し、次から入力を省けます（外すと消えます）</p></div>
+              onChange={(e) => { setRemember(e.target.checked); if (!e.target.checked) { clearRemembered(); clearMyBookings(); } }} />
+            <div><label htmlFor="remember">この端末に覚える</label><p className="text-xs text-neutral-500">名前・連絡先・人数{customerMail ? "・メールアドレス" : ""}と、取り消しリンクを、この端末の中にだけ保存します。次から入力を省け、「あなたの予約」から取り消せます（外すと消えます。共用の端末では、チェックを外してください）</p></div>
           </div>
           <label className="mt-4 block">
             <span className={labelCls}>学校名</span>

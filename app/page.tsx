@@ -13,6 +13,7 @@ import { fmtMin } from "@/lib/types";
 import { GuideSheet, RoomInfoSheet } from "@/components/PhotoViewer";
 import { fetchGuidePhotos } from "@/lib/photos";
 import { LINE_ADD_URL, lineHref } from "@/lib/shop";
+import MyBookings from "@/components/MyBookings";
 
 /** 一般の人に見せる予約済みの色（区分では色分けしない） */
 const BOOKED = "#737373";
@@ -112,6 +113,9 @@ export default function Home() {
   const [guideOpen, setGuideOpen] = useState(false);
   const [hasGuide, setHasGuide] = useState(false);
   useEffect(() => { fetchGuidePhotos().then((g) => setHasGuide(!!g?.length), () => {}); }, []);
+  // 公開してよい設定（お客さん向けメールのスイッチ）。読めないときは、メールアドレスの欄を出さない
+  const [customerMail, setCustomerMail] = useState(false);
+  useEffect(() => { supabase.rpc("public_config").then(({ data, error }) => setCustomerMail(!error && !!(data as { customer_mail?: boolean } | null)?.customer_mail), () => {}); }, []);
 
   if (!now || !date) return <div className="min-h-dvh bg-white" />;
   const hours = hoursOf(date);
@@ -133,6 +137,7 @@ export default function Home() {
       </header>
 
       <main className="mx-auto max-w-6xl pb-24 md:px-8">
+        <MyBookings onCancelled={load} />
         <DateBar date={date} today={now.date} min={now.date} onChange={go} closedOf={(d) => hoursOf(d) === null} />
         {hasGuide && (
           <p className="px-4 pb-2 md:px-0"><button type="button" onClick={() => setGuideOpen(true)} data-testid="guide-link"
@@ -174,7 +179,7 @@ export default function Home() {
 
       {picked && pickedRoom && (
         <BookingSheet
-          selection={picked} busy={busyOf(picked.roomId)} range={range} room={pickedRoom} source={source.current} parkingBusy={parkingBusy} onGuide={hasGuide ? () => setGuideOpen(true) : undefined}
+          selection={picked} busy={busyOf(picked.roomId)} range={range} room={pickedRoom} source={source.current} parkingBusy={parkingBusy} onGuide={hasGuide ? () => setGuideOpen(true) : undefined} customerMail={customerMail}
           onChange={setPicked}
           onClose={() => setPicked(null)}
           onBooked={load}

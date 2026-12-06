@@ -45,10 +45,11 @@ async function loosenLimits() {
   const c = createClient(e.NEXT_PUBLIC_SUPABASE_URL, e.NEXT_PUBLIC_SUPABASE_KEY, { auth: { persistSession: false } });
   const { error: le } = await c.auth.signInWithPassword({ email: e.TEST_ADMIN_EMAIL, password: e.TEST_ADMIN_PASSWORD });
   if (le) return;
-  const cur = await c.from("shop_settings").select("max_days_ahead, ip_limit_hour, ip_limit_day").eq("id", 1).maybeSingle();
+  let cur = await c.from("shop_settings").select("max_days_ahead, ip_limit_hour, ip_limit_day, cancel_deadline_min, cancel_try_hour").eq("id", 1).maybeSingle();
+  if (cur.error) cur = await c.from("shop_settings").select("max_days_ahead, ip_limit_hour, ip_limit_day").eq("id", 1).maybeSingle();   // migration 025 の前
   if (cur.error || !cur.data) { console.log("⚠ migration 022 が未実行のため、予約の制限はなし"); await c.auth.signOut(); return; }
   savedLimits = cur.data;
-  const up = await c.from("shop_settings").update({ max_days_ahead: 36500, ip_limit_hour: 100000, ip_limit_day: 100000 }).eq("id", 1);
+  const up = await c.from("shop_settings").update({ max_days_ahead: 36500, ip_limit_hour: 100000, ip_limit_day: 100000, ...("cancel_try_hour" in savedLimits ? { cancel_try_hour: 100000 } : {}) }).eq("id", 1);
   console.log(up.error ? `⚠ 予約の制限を緩められませんでした（${up.error.message}）` : "（テストの間だけ、一般の予約の制限を緩めています。最後に元に戻します）");
   await c.auth.signOut();
 }
@@ -62,10 +63,10 @@ async function cleanup() {
   if (le) return console.log(`\n⚠ テストデータを消せませんでした（管理者でログインできない：${le.message}）`);
   // 予約の制限を元に戻す（緩めたまま残らないように、いちばん先に）
   if (savedLimits) {
-    const loosened = savedLimits.max_days_ahead >= 3650 || savedLimits.ip_limit_hour >= 1000 || savedLimits.ip_limit_day >= 1000;   // 前回のテストが途中で止まって、緩めたまま残っていた場合は、既定に戻す
-    const want = loosened ? { max_days_ahead: 60, ip_limit_hour: 10, ip_limit_day: 20 } : savedLimits;
+    const loosened = savedLimits.max_days_ahead >= 3650 || savedLimits.ip_limit_hour >= 1000 || savedLimits.ip_limit_day >= 1000 || savedLimits.cancel_try_hour >= 1000;   // 前回のテストが途中で止まって、緩めたまま残っていた場合は、既定に戻す
+    const want = loosened ? { ...savedLimits, max_days_ahead: 60, ip_limit_hour: 10, ip_limit_day: 20, ...("cancel_try_hour" in savedLimits ? { cancel_try_hour: 10 } : {}), ...(savedLimits.cancel_deadline_min < 0 || savedLimits.cancel_deadline_min > 43200 ? { cancel_deadline_min: 120 } : {}) } : savedLimits;
     const rb = await c.from("shop_settings").update(want).eq("id", 1);
-    const chk = (await c.from("shop_settings").select("max_days_ahead, ip_limit_hour, ip_limit_day").eq("id", 1).single()).data;
+    const chk = (await c.from("shop_settings").select(Object.keys(want).join(", ")).eq("id", 1).single()).data;
     check("一般の予約の制限（先に取れる日数・接続元の件数）を、元の設定に戻した", !rb.error && JSON.stringify(chk) === JSON.stringify(want), JSON.stringify(chk));
   }
   // Storage の __TEST__/ のファイルは API で消す（SQL で行だけ消すと実体が残るため）
@@ -1598,6 +1599,231 @@ if (!has004) {
           check("状態を更新（mail_outbox_sweep）は管理者なら呼べて、エラーにならない", !r.error, desc(r));
         } else {
           console.log("⚠ 送り先（Edge Function の URL）が設定済みのため、再送のテストはスキップ（本物のメールが送られないように）");
+        }
+      }
+    }
+
+
+    // ───────── お客さんによる取り消し・お客さん向けメール（migration 025）。名前は __TEST__・2099年だけ。設定は最後に必ず元に戻す ─────────
+    {
+      const probe25 = await sb.rpc("public_config");
+      if (probe25.error) {
+        console.log("\n⚠ migration 025 が未実行のため、お客さんによる取り消しのテストはスキップ");
+      } else {
+        console.log("--- お客さんによる取り消し（migration 025）");
+        const S0 = (await a.from("shop_settings").select("cancel_deadline_min, cancel_try_hour").eq("id", 1).single()).data;
+        const N0 = (await a.from("notify_settings").select("enabled, max_per_hour, customer_mail_enabled, customer_mail_per_hour").eq("id", 1).single()).data;
+        const setS = (o) => a.from("shop_settings").update(o).eq("id", 1);
+        const setN = (o) => a.from("notify_settings").update(o).eq("id", 1);
+        // 2099年の、ROOM に空きが取れる日を探す（ほかの予約から30分以上離れた1時間の空き）
+        const pickDay = async (offsets, need) => {
+          for (const k of offsets) {
+            const d = new Date(Date.parse(date + "T00:00:00Z") + k * 864e5).toISOString().slice(0, 10);
+            const bs = ((await sb.from("booked_slots").select("start_at, end_at").eq("room_id", ROOM).gte("start_at", at("00:00", d)).lt("start_at", at("23:59", d))).data ?? []).map((x) => [Date.parse(x.start_at), Date.parse(x.end_at)]);
+            const hrs = [];
+            for (const h of [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]) {
+              const s0 = Date.parse(at(`${h}:00`, d)) - 40 * 60e3, e0 = Date.parse(at(`${h}:00`, d)) + 100 * 60e3;
+              if (!bs.some(([x, y]) => x < e0 && s0 < y) && hrs.length < need) hrs.push(h);
+            }
+            if (hrs.length >= need) return { d, hrs };
+          }
+          return null;
+        };
+        const day1 = await pickDay([238, 245, 252, 259, 266, 273, 280, 287], 5), day2 = await pickDay([294, 301, 308, 315, 322, 329, 336, 343], 7);
+        if (!day1 || !day2) {
+          console.log("⚠ 2099年に、取り消しのテストに使える空きの日が見つからなかったため、スキップ");
+        } else {
+          const v2 = (day, i, extra = {}) => sb.rpc("create_reservation_v2", { p_room_id: ROOM, p_start_at: at(`${day.hrs[i]}:00`, day.d), p_end_at: at(`${day.hrs[i] + 1}:00`, day.d), p_name: "__TEST__", ...extra });
+          const first = (r) => (r.data ?? [])[0];
+          const hashOf = async (id) => (await a.from("reservations").select("cancel_token_hash").eq("id", id)).error;
+          try {
+            await setS({ cancel_deadline_min: 120 });
+            // 予約すると、取り消しコードが1回だけ返る
+            r = await v2(day1, 0);
+            const A = first(r);
+            check("予約すると、取り消しコード（64文字・英数字）と、期限（利用開始の2時間前）が1回だけ返る", !r.error && /^[0-9a-f]{64}$/.test(A?.cancel_code ?? "") && A?.cancel_allowed === true && typeof A?.new_id === "number"
+              && Date.parse(A?.cancel_deadline) === Date.parse(at(`${day1.hrs[0]}:00`, day1.d)) - 120 * 60e3, desc(r));
+            r = await v2(day1, 1);
+            const B = first(r);
+            check("予約ごとに、別のコードになる（推測できない）", !!B?.cancel_code && B.cancel_code !== A.cancel_code);
+            r = await sb.rpc("create_reservation", { p_room_id: ROOM, p_start_at: at(`${day1.hrs[2]}:00`, day1.d), p_end_at: at(`${day1.hrs[2] + 1}:00`, day1.d), p_name: "__TEST__" });
+            check("今までの create_reservation は、これまでどおり予約の番号（数）を返す（既存の呼び出しを壊さない）", !r.error && typeof r.data === "number", desc(r));
+
+            // ハッシュの列は、誰にも読めない
+            r = await a.from("reservations").select("cancel_token_hash").eq("id", A.new_id);
+            check("取り消しコードのハッシュの列は、管理者にも読めない", !!r.error, desc(r));
+            r = await a.from("reservations").select("*").eq("id", A.new_id);
+            check("管理者が全列（*）を読もうとしても、ハッシュの列があるので読めない（列を指定して読む）", !!r.error, desc(r));
+            r = await sb.from("reservations").select("cancel_token_hash, email");
+            check("一般の人は、ハッシュもメールアドレスも読めない", denied(r), desc(r));
+            const { c: u14 } = await login(env.TEST_USER_EMAIL, env.TEST_USER_PASSWORD);
+            if ((await u14.rpc("is_admin")).data === false) {
+              r = await u14.from("reservations").select("cancel_token_hash");
+              check("管理者でないユーザーも、ハッシュを読めない", denied(r), desc(r));
+              r = await u14.from("reservations").select("email");
+              check("管理者でないユーザーは、メールアドレスを読めない", denied(r), desc(r));
+              r = await u14.rpc("public_reservation_by_token", { p_token: A.cancel_code });
+              check("ログインしていても、取り消しの確認はコードで同じように使える（管理者かどうかは関係ない）", !r.error && (r.data ?? []).length === 1, desc(r));
+            }
+            await u14.auth.signOut();
+            r = await a.from("reservations").select("id, email").eq("id", A.new_id);
+            check("管理者は、予約のメールアドレスを読める", !r.error, desc(r));
+            r = await sb.from("reservations").update({ cancelled_by: "customer" }).eq("id", A.new_id).select();
+            check("一般の人は、予約の「取り消した人」を書き換えられない", denied(r), desc(r));
+            r = await a.from("reservations").update({ cancel_token_hash: "x" }).eq("id", A.new_id).select();
+            check("管理者も、ハッシュを書き換えられない", !!r.error, desc(r));
+            const audit = (await a.from("audit_log").select("before, after").eq("table_name", "reservations").eq("row_id", String(A.new_id))).data ?? [];
+            check("変更履歴にも、取り消しコードのハッシュ・コードそのものは残らない", audit.length >= 1 && !JSON.stringify(audit).includes("cancel_token_hash") && !JSON.stringify(audit).includes(A.cancel_code), JSON.stringify(audit).slice(0, 120));
+            const ob0 = (await a.from("mail_outbox").select("payload, subject").eq("reservation_id", A.new_id)).data ?? [];
+            check("メールの記録にも、取り消しコードは残らない", !JSON.stringify(ob0).includes(A.cancel_code));
+            r = await a.from("mail_outbox").select("secret");
+            check("メールの記録の「秘密」の列（取り消しリンク）は、管理者にも読めない", !!r.error, desc(r));
+            r = await sb.from("cancel_attempts").select("*");
+            check("一般の人は、取り消しの失敗の回数の表を読めない", denied(r), desc(r));
+
+            // 取り消しの確認：コードが合えば1行。合わないときは、同じ「0行」
+            r = await sb.rpc("public_reservation_by_token", { p_token: A.cancel_code });
+            check("コードが合うと、部屋・日時・人数・期限が返る（名前・連絡先は返さない）", !r.error && (r.data ?? []).length === 1 && Object.keys(r.data[0]).sort().join(",") === "deadline,end_at,people,room_name,start_at", desc(r));
+            const wrong = await sb.rpc("public_reservation_by_token", { p_token: "0".repeat(64) });
+            const shortT = await sb.rpc("public_reservation_by_token", { p_token: "abc" });
+            const nullT = await sb.rpc("public_reservation_by_token", { p_token: null });
+            check("コードが合わない・短すぎる・空のときは、どれも同じ（エラーではなく0行）", !wrong.error && (wrong.data ?? []).length === 0 && !shortT.error && (shortT.data ?? []).length === 0 && !nullT.error && (nullT.data ?? []).length === 0, desc(wrong));
+            r = await sb.rpc("public_cancel_by_token", { p_token: "1".repeat(64) });
+            check("合わないコードでは取り消せない（false。理由は区別しない）", !r.error && r.data === false, desc(r));
+            check("合わないコードで、ほかの予約が取り消されることはない（A も B も確定のまま）", ((await a.from("reservations").select("status").in("id", [A.new_id, B.new_id])).data ?? []).every((x) => x.status === "confirmed"));
+            r = await sb.rpc("public_cancel_by_token", { p_token: A.cancel_code.slice(0, 60) });
+            check("コードの一部だけでは取り消せない", r.data === false, desc(r));
+
+            // 別の予約のコードでは、その予約だけが取り消される
+            r = await sb.rpc("public_cancel_by_token", { p_token: B.cancel_code });
+            check("B のコードで取り消せるのは B だけ（A はそのまま）", r.data === true && ((await a.from("reservations").select("status").eq("id", A.new_id).single()).data?.status === "confirmed")
+              && ((await a.from("reservations").select("status, cancelled_by, cancelled_at").eq("id", B.new_id).single()).data?.status === "cancelled"), desc(r));
+            const Bs = (await a.from("reservations").select("status, cancelled_by, cancelled_at").eq("id", B.new_id).single()).data;
+            check("取り消すと、予約は「キャンセル」・取り消した人は「お客さん」・取り消した日時が入る", Bs?.status === "cancelled" && Bs?.cancelled_by === "customer" && !!Bs?.cancelled_at, JSON.stringify(Bs));
+            r = await sb.rpc("public_cancel_by_token", { p_token: B.cancel_code });
+            check("二重の取り消しは、できない（false）。取り消し後は、確認も0行", r.data === false && ((await sb.rpc("public_reservation_by_token", { p_token: B.cancel_code })).data ?? []).length === 0, desc(r));
+            const bookedB = ((await sb.from("booked_slots").select("start_at").eq("room_id", ROOM).eq("start_at", at(`${day1.hrs[1]}:00`, day1.d))).data ?? []).length;
+            check("取り消すと、その枠は一般の画面で空きに戻る（booked_slots から消える）", bookedB === 0);
+            r = await v2(day1, 1);
+            check("空きに戻った枠は、また予約できる", !r.error && typeof first(r)?.new_id === "number", desc(r));
+            const histB = (await a.from("audit_log").select("before, after, actor_kind").eq("table_name", "reservations").eq("row_id", String(B.new_id)).eq("action", "update")).data ?? [];
+            check("変更履歴に、お客さんによる取り消し（取り消した人＝お客さん・状態＝キャンセル）が、一般の画面からの操作として残る", histB.some((h) => h.after?.cancelled_by === "customer" && h.after?.status === "cancelled" && h.actor_kind === "public"), JSON.stringify(histB).slice(0, 160));
+            const mailB = (await a.from("mail_outbox").select("kind, status, subject, payload").eq("reservation_id", B.new_id).eq("kind", "admin_cancel")).data ?? [];
+            check("お店への取り消しの通知の記録ができる（件名「予約が取り消されました …」）。名前が __TEST__ なので、送らない（テスト用）", mailB.length === 1 && /予約が取り消されました/.test(mailB[0].subject) && ["test", "disabled", "throttled"].includes(mailB[0].status) && mailB[0].payload?.cancelled === true, JSON.stringify(mailB[0] ?? {}).slice(0, 180));
+
+            // 対象外：実施済み・確定でない予約・削除した予約は取り消せない
+            r = await a.from("reservations").update({ status: "used" }).eq("id", A.new_id).select("status");
+            check("（準備）管理者が、予約を「実施済み」にした", r.data?.[0]?.status === "used", desc(r));
+            r = await sb.rpc("public_cancel_by_token", { p_token: A.cancel_code });
+            check("実施済みの予約は、コードが合っても取り消せない（同じ false・同じ0行）", r.data === false && ((await sb.rpc("public_reservation_by_token", { p_token: A.cancel_code })).data ?? []).length === 0, desc(r));
+            await a.from("reservations").update({ status: "tentative" }).eq("id", A.new_id);
+            r = await sb.rpc("public_cancel_by_token", { p_token: A.cancel_code });
+            check("確定でない（仮予約）の予約も、取り消せない", r.data === false, desc(r));
+            await a.from("reservations").update({ status: "confirmed" }).eq("id", A.new_id);
+            r = await sb.rpc("public_reservation_by_token", { p_token: A.cancel_code });
+            check("（準備）確定に戻すと、また取り消せる状態になる", (r.data ?? []).length === 1, desc(r));
+
+            // 管理者が入れた予約・定期レッスンの回は、そもそもコードがないので取り消せない
+            r = await a.from("reservations").insert({ room_id: ROOM, start_at: at(`${day1.hrs[3]}:00`, day1.d), end_at: at(`${day1.hrs[3] + 1}:00`, day1.d), name: "__TEST__", category: "rental" }).select("id");
+            const adminId = r.data?.[0]?.id;
+            check("管理画面から入れた予約には、取り消しコードがない（ハッシュなし。コードを推測しても対象外）", !!adminId && ((await sb.rpc("public_cancel_by_token", { p_token: "2".repeat(64) })).data === false));
+
+            // 期限
+            await setS({ cancel_deadline_min: 60000000 });
+            r = await sb.rpc("public_cancel_by_token", { p_token: A.cancel_code });
+            check("期限を過ぎたものは、取り消せない（取り消せる期限を、利用開始より前にした場合）。確認も0行", r.data === false && ((await sb.rpc("public_reservation_by_token", { p_token: A.cancel_code })).data ?? []).length === 0, desc(r));
+            await setS({ cancel_deadline_min: 0 });
+            r = await sb.rpc("public_reservation_by_token", { p_token: A.cancel_code });
+            check("期限 0（利用開始までいつでも）なら、取り消せる。期限は利用開始の時刻", (r.data ?? []).length === 1 && Date.parse(r.data[0].deadline) === Date.parse(at(`${day1.hrs[0]}:00`, day1.d)), desc(r));
+            await setS({ cancel_deadline_min: -1 });
+            r = await sb.rpc("public_cancel_by_token", { p_token: A.cancel_code });
+            check("期限 -1（取り消し不可）なら、コードが合っていても取り消せない。確認も0行", r.data === false && ((await sb.rpc("public_reservation_by_token", { p_token: A.cancel_code })).data ?? []).length === 0, desc(r));
+            r = await v2(day1, 4);
+            check("取り消し不可の設定のときは、予約しても取り消しコードを返さない（cancel_allowed=false）", !r.error && first(r)?.cancel_code === null && first(r)?.cancel_allowed === false, desc(r));
+            r = await sb.rpc("public_config");
+            check("公開の設定（public_config）：取り消し不可のときは cancel_enabled=false。返すのはメールのスイッチと取り消しの可否だけ", r.data?.cancel_enabled === false && Object.keys(r.data ?? {}).sort().join(",") === "cancel_enabled,customer_mail", JSON.stringify(r.data));
+            await setS({ cancel_deadline_min: 120 });
+            r = await a.from("shop_settings").update({ cancel_deadline_min: -2 }).eq("id", 1);
+            check("取り消せる期限は、-1 より小さくできない (23514)", r.error?.code === "23514", desc(r));
+            const { c: u15 } = await login(env.TEST_USER_EMAIL, env.TEST_USER_PASSWORD);
+            if ((await u15.rpc("is_admin")).data === false) {
+              r = await u15.from("shop_settings").update({ cancel_deadline_min: 0 }).eq("id", 1).select();
+              check("管理者でないユーザーは、取り消せる期限を変えられない", denied(r), desc(r));
+            }
+            await u15.auth.signOut();
+
+            // 総当たり対策：接続元ごとの失敗の回数
+            await setS({ cancel_try_hour: 2 });
+            const t1 = await sb.rpc("public_reservation_by_token", { p_token: "3".repeat(64) });
+            const t2 = await sb.rpc("public_cancel_by_token", { p_token: "4".repeat(64) });
+            const t3 = await sb.rpc("public_reservation_by_token", { p_token: "5".repeat(64) });
+            check("コードが合わない確認・取り消しが、1時間に決まった回数（ここでは2回）を超えると、断られる（しばらく時間をおく）", !t1.error && !t2.error && /しばらく時間をおいて/.test(t3.error?.message ?? ""), desc(t3));
+            const t4 = await sb.rpc("public_cancel_by_token", { p_token: A.cancel_code });
+            check("上限に達している間は、正しいコードでも、確認・取り消しは断られる（総当たりの道を塞ぐ）", /しばらく時間をおいて/.test(t4.error?.message ?? ""), desc(t4));
+            await setS({ cancel_try_hour: 100000 });
+            r = await sb.rpc("public_reservation_by_token", { p_token: A.cancel_code });
+            check("上限を戻すと、正しいコードで確認できる", !r.error && (r.data ?? []).length === 1, desc(r));
+            check("内部の関数（_find_cancellable・_cancel_gate・_cancel_fail）は、一般の人が呼べない", (await Promise.all([sb.rpc("_find_cancellable", { p_token: A.cancel_code, p_lock: false }), sb.rpc("_cancel_gate"), sb.rpc("_cancel_fail")])).every((x) => !!x.error));
+            r = await sb.rpc("_enqueue_mail", { p_reservation: A.new_id, p_kind: "customer_confirm", p_secret: { cancel_url: "https://evil.example/" } });
+            check("お客さん向けメールの記録をつくる内部関数も、一般の人は呼べない（宛先を指定してメールを送らせることはできない）", !!r.error, desc(r));
+            r = await sb.rpc("public_cancel_by_token", { p_token: A.cancel_code });
+            check("正しいコードで取り消せる（A）", r.data === true, desc(r));
+          } finally {
+            await setS({ cancel_deadline_min: S0.cancel_deadline_min, cancel_try_hour: 100000 });
+          }
+
+          // お客さん向けメール
+          console.log("--- お客さん向けの確認メール（migration 025）");
+          try {
+            await setS({ cancel_deadline_min: 120 });
+            await setN({ customer_mail_enabled: false, customer_mail_per_hour: N0.customer_mail_per_hour });
+            r = await sb.rpc("public_config");
+            check("オフのとき、public_config の customer_mail は false（予約フォームのメール欄を出さない）", r.data?.customer_mail === false, JSON.stringify(r.data));
+            const mails = async (id) => (await a.from("mail_outbox").select("kind, status, to_email, subject, payload, error").eq("reservation_id", id).eq("kind", "customer_confirm")).data ?? [];
+            r = await v2(day2, 0, { p_email: "Student.Test@Example.TEST" });
+            const E0 = first(r);
+            let m = await mails(E0?.new_id);
+            check("メールアドレスを入れて予約できる（小文字にそろえて保存）。オフのときは、記録に「送らず」と残るだけで、送らない", !r.error && m.length === 1 && m[0].status === "disabled" && m[0].to_email === "student.test@example.test", JSON.stringify(m[0] ?? {}).slice(0, 200));
+            check("お客さん向けの記録に、連絡先・管理画面のリンクは入らない。取り消しリンクも記録に残らない", !JSON.stringify(m[0]?.payload).includes("admin_url") && !JSON.stringify(m[0]?.payload).includes("contact") && !JSON.stringify(m).includes(E0.cancel_code));
+            r = await a.from("reservations").select("email").eq("id", E0?.new_id).single();
+            check("管理者は、予約のメールアドレスを読める（小文字）", r.data?.email === "student.test@example.test", desc(r));
+            r = await v2(day2, 1, { p_email: "not-an-email" });
+            check("メールアドレスの形が違うときは、予約を断る（理由つき）", /メールアドレスを確認/.test(r.error?.message ?? ""), desc(r));
+            r = await v2(day2, 1, { p_email: "a".repeat(96) + "@x.jp" });
+            check("メールアドレスは100文字まで", /メールアドレスを確認/.test(r.error?.message ?? ""), desc(r));
+            r = await v2(day2, 1, { p_email: "a@b.c, d@e.f" });
+            check("宛先を複数にするような入力（コンマ区切り）は断る", !!r.error, desc(r));
+            r = await v2(day2, 1);
+            m = await mails(first(r)?.new_id);
+            check("メールアドレスなしの予約には、お客さん向けの記録はできない", !r.error && m.length === 0, desc(r));
+
+            // オンにすると
+            await setN({ customer_mail_enabled: true });
+            r = await sb.rpc("public_config");
+            check("オンのとき、public_config の customer_mail は true", r.data?.customer_mail === true, JSON.stringify(r.data));
+            r = await v2(day2, 2, { p_email: "ok1@example.test" });
+            m = await mails(first(r)?.new_id);
+            check("オンのとき、お客さん向けの記録ができる。名前が __TEST__ なので、送らない（テスト用）。1つの予約につき1通", !r.error && m.length === 1 && m[0].status === "test" && /ご予約を受け付けました/.test(m[0].subject), JSON.stringify(m[0] ?? {}).slice(0, 200));
+            // 独立した上限：1時間の総数（上限2通以下の設定のときは、テスト用の記録も数える）
+            await setN({ customer_mail_per_hour: 1 });
+            r = await v2(day2, 3, { p_email: "ok2@example.test" });
+            m = await mails(first(r)?.new_id);
+            check("お客さん向けメールの1時間の上限を超えると、その記録は「上限で停止」になる（予約は成功する）", !r.error && m[0]?.status === "throttled" && /上限/.test(m[0]?.error ?? ""), JSON.stringify(m[0] ?? {}).slice(0, 200));
+            await setN({ customer_mail_per_hour: 1000 });
+            const adminMail = (await a.from("mail_outbox").select("status").eq("reservation_id", first(r)?.new_id).eq("kind", "admin_new")).data ?? [];
+            check("お客さん向けの上限は、お店向けの通知の上限とは別（お客さん向けが止まっても、お店向けの記録は止まらない）", adminMail.length === 1 && adminMail[0].status !== "throttled", JSON.stringify(adminMail));
+            // 同じ宛先は1日3通まで（接続元ごとの上限（1時間5通）も働く）
+            let lastS = null;
+            for (let i = 4; i < 7; i++) { r = await v2(day2, i, { p_email: "same@example.test" }); const mm = await mails(first(r)?.new_id); lastS = mm[0]; }
+            const cnt = ((await a.from("mail_outbox").select("id").eq("kind", "customer_confirm").eq("to_email", "same@example.test").neq("status", "throttled")).data ?? []).length;
+            check("同じ宛先・同じ接続元へのお客さん向けメールには、上限がある（3通まで。それ以上は「上限で停止」）", cnt <= 3 && (lastS?.status === "throttled" || cnt === 3), `送る記録 ${cnt} / 最後 ${lastS?.status}`);
+          } finally {
+            await setN({ customer_mail_enabled: N0.customer_mail_enabled, customer_mail_per_hour: N0.customer_mail_per_hour });
+            const backN = (await a.from("notify_settings").select("customer_mail_enabled, customer_mail_per_hour").eq("id", 1).single()).data;
+            check("お客さん向けメールの設定は、テストの前の状態に戻した", backN?.customer_mail_enabled === N0.customer_mail_enabled && backN?.customer_mail_per_hour === N0.customer_mail_per_hour, JSON.stringify(backN));
+            const backS = (await a.from("shop_settings").select("cancel_deadline_min").eq("id", 1).single()).data;
+            check("取り消せる期限は、テストの前の値に戻した", backS?.cancel_deadline_min === S0.cancel_deadline_min, JSON.stringify(backS));
+          }
         }
       }
     }

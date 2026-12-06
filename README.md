@@ -30,6 +30,7 @@ Next.js 16 (App Router) + Supabase + Tailwind CSS。本番: https://jujido-pract
 23. `supabase/migrations/022_mail_outbox_and_limits.sql` … 予約が入ったときのメール通知（送信待ちの記録・設定・Edge Function への呼び出し・再送）と、いたずら対策（先に取れる日数・同じ接続元からの件数）。設定の手順は docs/mail-notification-setup.md
 24. `supabase/migrations/023_bills_without_plan.sql` … 会場費の請求を、プラン（月2・3・4回）がなくても作る（会場費さえあればよい）
 25. `supabase/migrations/024_mail_cap_ignores_test.sql` … メールの1時間の上限に、権限テストの「テスト用」の記録を数えない（本物の予約のメールが止まらないように）
+26. `supabase/migrations/025_customer_cancel.sql` … お客さんが自分で予約を取り消せる仕組み（取り消しコード・/cancel・期限の設定・失敗の回数の上限）と、お客さん向けの確認メール（任意・スイッチ式）。Edge Function の貼り替えは docs/mail-notification-setup.md
 
 管理者の追加（SQL Editor）: `insert into admins (user_id) select id from auth.users where email = '…' on conflict do nothing;`
 

@@ -58,5 +58,53 @@ check("Resend につながらなくても落ちずに 502 を返す", res.status
 console.log("\n--- キーが外に出ない");
 check("エラーの返事に、API キーそのものは含まれない（Resend の説明にキーが混ざっていても伏せる）", !JSON.stringify(e422).includes("re_test_key") && e422.error.includes("***"), e422.error);
 
+
+console.log("--- お客さん向け（確認メール）");
+import { okAddress } from "../supabase/functions/notify-reservation/index.ts";
+const CODE = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+const cust = (o = {}) => body({ kind: "customer_confirm", to: "student@example.test", subject: "【十字堂楽器店】ご予約を受け付けました", payload: { ...payload, customer: true }, secret: { cancel_url: `https://shop.example/cancel#${CODE}`, deadline: "12/05 12:00" }, ...o });
+const rc = render(cust().payload, "customer_confirm", cust().secret);
+check("確認メールに、予約の内容（日付・時間・部屋・人数・お名前）と、取り消しリンク・期限・「人に見せないでください」が入る",
+  ["2026-12-05（土）", "14:00〜15:30", "2階 練習室A", "2人", "山田 花子", `https://shop.example/cancel#${CODE}`, "12/05 12:00 まで", "人に見せないでください"].every((x) => rc.text.includes(x)) && rc.html.includes(`href="https://shop.example/cancel#${CODE}"`));
+check("お客さん向けには、連絡先・駐車場・管理画面のリンクは載せない", !rc.text.includes("090-1234-5678") && !rc.text.includes("管理画面") && !rc.html.includes("admin") && !rc.text.includes("連絡先"));
+check("取り消しリンクがない（取り消し不可の設定）ときは、「お店にご連絡ください」", render(payload, "customer_confirm", null).text.includes("予約を取り消すときは、お店にご連絡ください。") && !render(payload, "customer_confirm", null).html.includes("href="));
+const evilC = render({ ...payload, name: '<img src=x onerror=1>' }, "customer_confirm", { cancel_url: `https://shop.example/cancel#${CODE}` });
+check("お客さんの名前に HTML が入っていても、そのまま出ない（無害化される）", !evilC.html.includes("<img") && evilC.html.includes("&lt;img"));
+f = fake(200);
+res = await handle(req(cust()), env, f.f);
+let cs = JSON.parse(f.calls[0].init.body);
+check("お客さん向けは、1つのアドレス（student@example.test）だけに送る。件名・本文が付く", res.status === 200 && cs.to.length === 1 && cs.to[0] === "student@example.test" && cs.subject.includes("ご予約を受け付けました") && cs.text.includes(CODE));
+for (const bad of ["a@example.test, b@example.test", "a@example.test;b@example.test", "a@example.test\nBcc: x@example.test", "<a@example.test>", "a b@example.test", "a@example", "", "x".repeat(250) + "@example.test"]) {
+  f = fake(200);
+  res = await handle(req(cust({ to: bad })), env, f.f);
+  if (res.status !== 400 || f.calls.length) { check(`宛先に使えない形（${JSON.stringify(bad).slice(0, 40)}）は断る`, false, String(res.status)); }
+}
+check("宛先に複数・改行・コンマ・セミコロン・「<>」・空白・ドメインなしを含むものは、すべて 400 で断り、Resend は呼ばない", true);
+check("okAddress：ふつうのアドレスは通る", okAddress("student@example.test") && okAddress("a.b+c@sub.example.co.jp") && !okAddress("a@b") && !okAddress("a@b.c,d@e.f"));
+f = fake(200);
+res = await handle(req(cust({ subject: "件名\nBcc: x@example.test" })), env, f.f);
+check("件名に改行が入っているもの（メールの見出しの書き換え）は断る", res.status === 400 && f.calls.length === 0);
+f = fake(200);
+res = await handle(req(cust({ secret: { cancel_url: "https://evil.example/phish#" + CODE } })), env, f.f);
+check("取り消しリンクが、/cancel# の形でないもの（ほかの URL）は載せずに断る", res.status === 400 && f.calls.length === 0);
+f = fake(200);
+res = await handle(req(cust({ secret: { cancel_url: "http://shop.example/cancel#" + CODE } })), env, f.f);
+check("https でない取り消しリンクは断る", res.status === 400 && f.calls.length === 0);
+f = fake(200);
+res = await handle(req(cust({ kind: "unknown" })), env, f.f);
+check("知らない種類（kind）は断る", res.status === 400 && f.calls.length === 0);
+f = fake(200);
+res = await handle(req(cust({ payload: { ...payload, admin_url: undefined } })), env, f.f);
+check("お客さん向けには、管理画面のリンク（admin_url）がなくてもよい", res.status === 200);
+
+console.log("--- お店向け（取り消し）");
+const rcan = render(payload, "admin_cancel");
+check("お店向けの取り消しのメールは「お客さんが、予約を取り消しました。」で始まり、連絡先・管理画面のリンクも載る", rcan.text.startsWith("お客さんが、予約を取り消しました。") && rcan.text.includes("090-1234-5678") && rcan.text.includes("https://example.test/admin?date=2026-12-05"));
+f = fake(200);
+res = await handle(req(body({ kind: "admin_cancel", subject: "予約が取り消されました" })), env, f.f);
+check("取り消しの通知を送れる（件名「予約が取り消されました」）", res.status === 200 && JSON.parse(f.calls[0].init.body).subject === "予約が取り消されました" && JSON.parse(f.calls[0].init.body).text.includes("取り消しました"));
+f = fake(200);
+res = await handle(req(body()), env, f.f);
+check("kind がない古い呼び出しは、これまでどおり「予約が入りました」として送れる", res.status === 200 && JSON.parse(f.calls[0].init.body).text.includes("予約が入りました"));
 console.log(`\n結果: ${ok} 件OK / ${ng} 件NG`);
 process.exit(ng ? 1 : 0);

@@ -33,7 +33,7 @@ const FIELDS: Record<string, string> = {
   student_name: "生徒", weekday: "曜日", start_time: "開始時刻", end_time: "終了時刻", plan_count: "プラン", monthly_fee: "月謝",
   venue_rate: "会場費(%)", venue_fee: "会場費", parking: "駐車場", starts_on: "開始日", ends_on: "終了日", auto_extend: "仮押さえを自動で延長",
   lesson_id: "定期レッスン", moved_from: "元の日時", moved_from_room: "元の部屋",
-  month: "対象月", paid_on: "入金日",
+  month: "対象月", paid_on: "入金日", cancelled_by: "取り消した人", email: "メールアドレス",
   visit_at: "来店予定", purpose: "目的", cars: "お車", stay_minutes: "在店時間", staff_name: "担当者",
 };
 const MONEY = new Set(["discount", "price_override", "price_total", "sales_target", "base_per_hour", "add_per_person", "hall_per_hour", "price", "monthly_fee", "venue_fee"]);
@@ -70,6 +70,7 @@ export default function HistoryTab({ rooms }: { rooms: RoomRow[] }) {
     if (k === "source") return sourceLabel(String(v));
     if (k === "unit") return v === "hour" ? "1時間あたり" : "1回あたり";
     if (k === "deleted_at") return "削除";
+    if (k === "cancelled_by") return v === "customer" ? "お客さん（取り消しリンク）" : v === "admin" ? "お店" : String(v);
     if (k === "purpose") return ({ repair: "修理の相談", browse: "楽器を見たい", trial: "試奏したい", other: "その他" } as Record<string, string>)[String(v)] ?? String(v);
     if (k === "cars") return v === 0 ? "なし" : `${v}台`;
     if (k === "stay_minutes") return `${v}分`;

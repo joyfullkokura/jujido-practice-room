@@ -35,7 +35,7 @@ export const RESERVATIONS = [
   R(3, "17:00", "18:00", "生徒 5", { category: "pass", teacher: "三吉", payment: "free", status: "used", lesson_id: 1, parking: 4 }),
   R(4, "10:00", "11:30", "体験 鈴木", { category: "lesson", teacher: "戸嶋", payment: "free", parking: 3 }),   // 単発の通常レッスン（定期ではない）・駐車場3台
   R(5, "13:00", "15:00", "発表会リハーサル", { category: "event", people: 12, payment: "unpaid" }),
-  R(4, "15:00", "16:00", "田中 次郎", { status: "cancelled", cancelled_at: t("09:30") }),
+  R(4, "15:00", "16:00", "田中 次郎", { status: "cancelled", cancelled_at: t("09:30"), cancelled_by: "customer", email: "tanaka@example.test" }),
 ];
 export const SETTINGS = { base_per_hour: 1000, add_per_person: 100, hall_per_hour: 1500, tax_rate: 10, public_charge: true };
 export const EXTRAS = [
@@ -65,7 +65,7 @@ const series = (b) => {
   }
   return out;
 };
-export const SHOP = { analysis_open: "09:00:00", analysis_close: "21:00:00", lesson_buffer_min: 30, parking_limit: 9, parking_notice_threshold: 4, lesson_warn_from_day: 20, max_days_ahead: 60, ip_limit_hour: 10, ip_limit_day: 20 };
+export const SHOP = { analysis_open: "09:00:00", analysis_close: "21:00:00", lesson_buffer_min: 30, parking_limit: 9, parking_notice_threshold: 4, lesson_warn_from_day: 20, max_days_ahead: 60, ip_limit_hour: 10, ip_limit_day: 20, cancel_deadline_min: 120, cancel_try_hour: 10 };
 
 // 講師マスタ・定期レッスン（migration 012）
 export const TEACHERS = [
@@ -219,7 +219,8 @@ export async function mockPhotos(page, rows = [], { failList = false, failUpload
 }
 
 // ───────── メール通知（notify_settings・mail_outbox と関連の関数の偽物） ─────────
-export const NOTIFY = { enabled: false, to_email: null, from_email: "十字堂 予約通知 <onboarding@resend.dev>", subject_prefix: "[テスト]", max_per_hour: 20, function_url: null, admin_url: "https://jujido-practice-room.vercel.app/admin" };
+export const NOTIFY = { enabled: false, to_email: null, from_email: "十字堂 予約通知 <onboarding@resend.dev>", subject_prefix: "[テスト]", max_per_hour: 20, function_url: null, admin_url: "https://jujido-practice-room.vercel.app/admin",
+  customer_mail_enabled: false, customer_mail_per_hour: 20, site_url: "https://jujido-practice-room.vercel.app" };
 export const OB = (id, status, o = {}) => ({ id, created_at: `2026-11-27T0${id % 9}:10:00+09:00`, status, error: null, attempts: 0, subject: "[テスト] 予約が入りました",
   payload: { name: "山田 花子", date: "2026-11-28", start: "14:00", end: "15:00", room: "2階 練習室A" }, ...o });
 /** 通知の設定と記録を偽物にする。state.patches＝設定の保存内容、state.rpc＝呼んだ関数 */

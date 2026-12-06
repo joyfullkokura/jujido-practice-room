@@ -2,7 +2,7 @@
 // localStorage が使えない（プライベートモード・無効化など）ときも、エラーにせず「覚えない」だけにする
 const KEY = "jujido.booking.v1";
 
-export type Remembered = { name: string; contact: string; people: number };
+export type Remembered = { name: string; contact: string; people: number; email: string };
 
 function store(): Storage | null {
   try { return typeof window !== "undefined" ? window.localStorage : null; } catch { return null; }
@@ -17,6 +17,7 @@ export function loadRemembered(): Remembered | null {
     return {
       name: typeof v?.name === "string" ? v.name.slice(0, 50) : "",
       contact: typeof v?.contact === "string" ? v.contact.slice(0, 100) : "",
+      email: typeof v?.email === "string" ? v.email.slice(0, 100) : "",
       people: Number.isInteger(v?.people) && v.people >= 1 && v.people <= 200 ? v.people : 1,
     };
   } catch { return null; }

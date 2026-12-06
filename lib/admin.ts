@@ -17,9 +17,11 @@ export type ReservationRow = {
   lesson_id: number | null; parking: number;
   /** 臨時変更した回の元の日時・部屋（migration 013） */
   moved_from: string | null; moved_from_room: number | null;
+  /** お客さんのメールアドレス（任意。migration 025）と、取り消した人（customer＝お客さんが取り消しリンクから） */
+  email?: string | null; cancelled_by?: string | null;
 };
 export const RESERVATION_COLS =
-  "id, room_id, start_at, end_at, name, school, source, status, created_at, cancelled_at, category, teacher, course, people, contact, staff, note, payment, extras, discount, price_override, deleted_at, price_base, price_extras, price_net, price_tax, price_total, series_id, lesson_id, parking, moved_from, moved_from_room";
+  "id, room_id, start_at, end_at, name, school, source, status, created_at, cancelled_at, category, teacher, course, people, contact, staff, note, payment, extras, discount, price_override, deleted_at, price_base, price_extras, price_net, price_tax, price_total, series_id, lesson_id, parking, moved_from, moved_from_room, email, cancelled_by";
 export type RoomRow = {
   id: number; name: string; color: string; capacity: number | null;
   description: string | null; sort_order: number; is_public: boolean;

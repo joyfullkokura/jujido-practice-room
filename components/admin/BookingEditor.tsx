@@ -19,6 +19,8 @@ export type Draft = {
   extras: string[]; discount: number; price_override: number | null;
   /** 駐車場の台数（区分が通常レッスンのときだけ。定期レッスンの回は「定期レッスン」のタブで設定） */
   parking: number;
+  /** お客さんのメールアドレス・取り消した人（お客さん＝取り消しリンクから）。表示だけで、保存はしない */
+  email?: string | null; cancelled_by?: string | null;
   source?: string | null; created_at?: string; series_id?: string | null; lesson_id?: number | null;
   /** 臨時変更した回の元の日時・部屋 */
   moved_from?: string | null; moved_from_room?: number | null;
@@ -34,7 +36,7 @@ export function draftOf(r: ReservationRow): Draft {
   return { id: r.id, date: d.date, room_id: r.room_id, start: d.start, end: d.end, category: r.category, name: r.name,
     school: r.school ?? "", teacher: r.teacher ?? "", course: r.course ?? "", people: r.people, contact: r.contact ?? "",
     staff: r.staff ?? "", note: r.note ?? "", payment: r.payment, status: r.status, extras: r.extras ?? [], discount: r.discount,
-    price_override: r.price_override, parking: r.parking ?? 0, source: r.source, created_at: r.created_at, series_id: r.series_id, lesson_id: r.lesson_id,
+    price_override: r.price_override, parking: r.parking ?? 0, email: r.email ?? null, cancelled_by: r.cancelled_by ?? null, source: r.source, created_at: r.created_at, series_id: r.series_id, lesson_id: r.lesson_id,
     moved_from: r.moved_from, moved_from_room: r.moved_from_room };
 }
 
@@ -68,6 +70,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
   const [done, setDone] = useState<SeriesRow[] | null>(null);
   const set = (p: Partial<Draft>) => { setError(""); setPlan(null); setD((x) => ({ ...x, ...p })); };
   const isNew = !d.id;
+  const emailInfo = d.email, cancelledByCustomer = d.cancelled_by === "customer";
   const room = rooms.find((r) => r.id === d.room_id);
 
   useEffect(() => { fetchHallExtras().then(({ data }) => setMaster(data ?? [])); }, []);
@@ -355,7 +358,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
 
         {!isNew && (
           <p className="text-xs text-neutral-500 tabular-nums">
-            予約ID {d.id}　流入元 {sourceLabel(d.source ?? null) || "—"}　作成 {fmtStamp(d.created_at ?? null)}
+            予約ID {d.id}　流入元 {sourceLabel(d.source ?? null) || "—"}　作成 {fmtStamp(d.created_at ?? null)}{emailInfo ? `　メール ${emailInfo}` : ""}{cancelledByCustomer ? "　お客さんが取り消し" : ""}
           </p>
         )}
 
