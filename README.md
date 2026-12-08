@@ -31,6 +31,8 @@ Next.js 16 (App Router) + Supabase + Tailwind CSS。本番: https://jujido-pract
 24. `supabase/migrations/023_bills_without_plan.sql` … 会場費の請求を、プラン（月2・3・4回）がなくても作る（会場費さえあればよい）
 25. `supabase/migrations/024_mail_cap_ignores_test.sql` … メールの1時間の上限に、権限テストの「テスト用」の記録を数えない（本物の予約のメールが止まらないように）
 26. `supabase/migrations/025_customer_cancel.sql` … お客さんが自分で予約を取り消せる仕組み（取り消しコード・/cancel・期限の設定・失敗の回数の上限）と、お客さん向けの確認メール（任意・スイッチ式）。Edge Function の貼り替えは docs/mail-notification-setup.md
+27. `supabase/migrations/026_public_config_cancel_deadline.sql` … 一般の画面向けの設定（public_config）に、取り消せる期限を足す
+28. `supabase/migrations/027_lesson_overlap_and_parking_warning.sql` … 同じ部屋・同じ時間に、定期レッスンを2件まで重ねられる（3件目・定期レッスン以外との重なりは今までどおり拒否。排他制約＋トリガー）、駐車場の上限は拒否せず警告だけ（計算は今のまま）
 
 管理者の追加（SQL Editor）: `insert into admins (user_id) select id from auth.users where email = '…' on conflict do nothing;`
 

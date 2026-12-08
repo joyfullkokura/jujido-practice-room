@@ -1,7 +1,7 @@
 // 画面の動作テスト（ドラッグ選択・時刻リストの絞り込み）。サンプルデータを使い、DB には触れない
 //   npm run dev を起動した状態で: node scripts/test-ui.mjs [URL]
 import { chromium, devices } from "playwright";
-import { openAdmin, SHOP, mockPhotos, mockMail, OB, RESERVATIONS } from "./mock-admin.mjs";
+import { openAdmin, SHOP, mockPhotos, mockMail, OB, RESERVATIONS, R } from "./mock-admin.mjs";
 import { LINE_ADD_URL, lineHref, perPerson } from "../lib/shop.ts";
 
 const url = process.argv[2] ?? "http://localhost:3000";
@@ -744,7 +744,7 @@ async function trackPoint(page, room, time) {
   await dlg.getByRole("button", { name: "閉じる" }).last().click();
   await page.waitForTimeout(400);
 
-  console.log("--- 管理画面：駐車場の上限を超える登録はできない");
+  console.log("--- 管理画面：駐車場の上限を超えても、警告つきで登録できる");
   await page.getByRole("button", { name: "定期レッスンを登録", exact: true }).click();
   await page.waitForTimeout(300);
   await dlg.getByLabel("生徒名（必須）").fill("テスト 駐車場");
@@ -755,9 +755,9 @@ async function trackPoint(page, room, time) {
   await dlg.getByRole("button", { name: "1年分を確認" }).click();
   await page.waitForTimeout(400);
   const plan2 = (await page.getByTestId("lesson-plan").textContent().catch(() => "")) ?? "";
-  check("駐車場が上限を超える日が理由つきで出る", plan2.includes("駐車場が上限（9台）を超えます"), plan2.slice(0, 80));
-  check("上限を超える日があると「登録する」ボタンは出ず、登録できない", await dlg.getByRole("button", { name: /仮押さえして登録する/ }).count() === 0
-    && await dlg.getByText("駐車場が上限を超える日があるため、登録できません。").count() === 1);
+  check("駐車場が上限を超える日が、警告の文（駐車場が9台を超えています（最大◯台））で出る", plan2.includes("駐車場が9台を超えています（最大10台）"), plan2.slice(0, 120));
+  check("警告は「注意（登録はできます）」の一覧に出て、「作れない」には数えない", await dlg.getByTestId("plan-warn").count() === 1 && !plan2.includes("作れない 3件"));
+  check("上限を超える日があっても「登録する」ボタンは押せる", await dlg.getByRole("button", { name: /仮押さえして登録する/ }).isEnabled());
   await closeSheet(page);
 
   console.log("--- 管理画面：定期レッスンの編集・終了");
@@ -1278,22 +1278,24 @@ async function trackPoint(page, room, time) {
   check("区分を通常レッスン以外に変えて保存すると、台数は 0 になる（台数を引きずらない）", body.category === "internal" && body.parking === 0, JSON.stringify(body).slice(0, 120));
   await page.waitForTimeout(400);
 
-  console.log("--- 管理画面：駐車場の上限（9台）を超える入力");
+  console.log("--- 管理画面：駐車場の上限（9台）を超える入力（警告だけ・保存はできる）");
   // ホール 16:30〜17:30：前後30分を含む 16:00〜18:00 は、すでに最大9台（定期 5台＋4台が重なる）
   await openNewAt(5, "16:30");
   await dlg.getByLabel("利用者名・団体名（必須）").fill("単発 次郎");
   await dlg.getByLabel("駐車場の台数").fill("1");
   await page.waitForTimeout(300);
-  check("入力の途中で「駐車場が上限（9台）を超えます（最大 9台）」と知らせる", await dlg.getByText(/駐車場が上限（9台）を超えます（この時間の定期レッスン・通常レッスンの台数は最大 9台）/).count() >= 1);
+  check("入力の途中で「駐車場が9台を超えています（最大10台）」と警告する", await dlg.getByText(/駐車場が9台を超えています（最大10台）/).count() >= 1);
+  await dlg.getByLabel("駐車場の台数").fill("0");
+  await page.waitForTimeout(200);
+  check("台数を0にすれば警告は消える", await dlg.getByText(/駐車場が9台を超えています/).count() === 0);
+  await dlg.getByLabel("駐車場の台数").fill("1");
+  await page.waitForTimeout(200);
   let posted = false;
   page.on("request", (r) => { if (/\/rest\/v1\/reservations/.test(r.url()) && r.method() === "POST") posted = true; });
   await dlg.getByRole("button", { name: /で保存/ }).click();
-  await page.waitForTimeout(300);
-  check("上限を超える台数は保存できない（送信されない）", !posted);
-  await dlg.getByLabel("駐車場の台数").fill("0");
-  await page.waitForTimeout(200);
-  check("台数を0にすれば警告は消える", await dlg.getByText(/駐車場が上限/).count() === 0);
-  await closeSheet(page);
+  await page.waitForTimeout(500);
+  check("上限を超えていても、保存できる（送信される。警告だけ）", posted);
+  if (await dlg.count()) await closeSheet(page);
 
   console.log("--- 管理画面：定期レッスンの回の台数は読み取りだけ");
   await page.locator('[data-item="4"]').click();
@@ -2537,6 +2539,56 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   check("「あなたの予約」の各行に「予約の確認・取り消しページ」へのリンクがある（新しいタブ・noopener noreferrer）", (await lk.textContent())?.trim() === "予約の確認・取り消しページ" && (await lk.getAttribute("href")) === `/cancel#${CODE}` && (await lk.getAttribute("target")) === "_blank" && (await lk.getAttribute("rel")) === "noopener noreferrer");
   await page.goto(`${url}/cancel#${CODE}`, { waitUntil: "networkidle" });
   check("/cancel のタイトルと見出しが「予約の確認・取り消しページ」", (await page.title()).includes("予約の確認・取り消しページ") && ((await page.locator("h1").textContent()) ?? "").includes("予約の確認・取り消しページ"));
+  await ctx.close();
+}
+
+
+// ───────── 定期レッスンの2件重なり：予約表の2段表示・ドラッグ・駐車場の警告 ─────────
+{
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  const two = R(3, "16:30", "17:30", "重ね 生徒", { category: "lesson", payment: "free", status: "tentative", lesson_id: 1, parking: 0 });
+  const third = R(5, "16:00", "17:00", "三つ目 生徒", { category: "lesson", payment: "free", status: "tentative", lesson_id: 1, parking: 6 });
+  const moves = [];
+  page.on("request", (r) => { if (/rpc\/(move|unmove)_lesson_session/.test(r.url())) moves.push(r.postDataJSON()); });
+  await openAdmin(page, url, { reservations: [...RESERVATIONS, two, third] });
+  console.log("--- 管理画面：定期レッスンの2件重なり（2段表示・ドラッグ）");
+  const PXM = 20 / 15;
+  const rowY = async (room) => { const b = await page.locator(`[data-track="${room}"]`).boundingBox(); return b.y + b.height / 2; };
+  const a = page.locator('[data-item="4"]'), b = page.locator(`[data-item="${two.id}"]`);
+  check("重なっている2件が、上の段（0）と下の段（1）に分かれる", (await a.getAttribute("data-lane")) !== null && (await b.getAttribute("data-lane")) !== null && (await a.getAttribute("data-lane")) !== (await b.getAttribute("data-lane")));
+  check("重なっていない予約は、ふだんの高さ（段の印がない）", (await page.locator('[data-item="6"]').getAttribute("data-lane")) === null);
+  const clipA = await a.evaluate((el) => el.style.clipPath), clipB = await b.evaluate((el) => el.style.clipPath);
+  check("重なっている時間だけ半分の高さになる（clip-path）", clipA.startsWith("polygon(") && clipB.startsWith("polygon("));
+  // 下の段をクリック → その予約が開く
+  const bb = await b.boundingBox();
+  await page.mouse.click(bb.x + 8 * PXM * 2 + 20, bb.y + bb.height * 0.85);
+  await page.waitForTimeout(400);
+  const dlg = page.getByRole("dialog");
+  check("下の段をクリックすると、その予約（重ね 生徒）が開く", await dlg.count() === 1 && (((await dlg.textContent()) ?? "").includes("重ね 生徒") || (await dlg.locator("input").evaluateAll((els) => els.map((e) => e.value))).includes("重ね 生徒") || (await dlg.getByRole("heading").allTextContents()).join().includes("重ね 生徒")), (await dlg.textContent().catch(() => "")) ?? "");
+  await page.keyboard.press("Escape"); await page.waitForTimeout(300);
+  if (await dlg.count()) await closeSheet(page);
+  // 三つ目を、2件ある時間（L-1 16:30〜）へ：赤
+  const ghost = page.getByTestId("move-ghost");
+  const c3 = async () => { const x = await page.locator(`[data-item="${third.id}"]`).boundingBox(); return { x: x.x + x.width / 2, y: x.y + x.height / 2 }; };
+  let c = await c3();
+  await page.mouse.move(c.x, c.y); await page.mouse.down(); await page.mouse.move(c.x + 12, c.y, { steps: 2 });
+  await page.mouse.move(c.x + 30 * PXM, await rowY(3), { steps: 10 });
+  check("2件ある時間（L-1 16:30）に、3件目の定期レッスンを置こうとすると、影が赤い", (await ghost.getAttribute("data-bad")) === "true", (await ghost.textContent()) ?? "");
+  await page.mouse.move(c.x - 60 * PXM, await rowY(3), { steps: 10 });
+  check("1件しかない時間（L-1 15:00〜16:00）なら、赤くない（余白は見ない・重なりは2件まで）", (await ghost.getAttribute("data-bad")) === null, (await ghost.textContent()) ?? "");
+  await page.mouse.up(); await page.waitForTimeout(400);
+  const ct = (await page.getByTestId("move-confirm").textContent().catch(() => "")) ?? "";
+  check("離すと確認が出る。駐車場が上限を超えるので、警告「駐車場が9台を超えています（最大11台）」が出る（止めない）", ct.includes("駐車場が9台を超えています（最大11台）") && await dlg.getByRole("button", { name: "変更する" }).isEnabled(), ct);
+  await dlg.getByRole("button", { name: "変更する" }).click(); await page.waitForTimeout(500);
+  check("「変更する」で move_lesson_session が呼ばれる（2段の下側からも動かせる）", moves.length === 1 && moves[0].p_reservation === third.id, JSON.stringify(moves));
+  // 定期レッスン以外は、定期レッスンと重ねられない：一般貸出（練習室A 17:15〜）を L-1 の 16:00 へ → 赤
+  const r1 = page.locator('[data-item="2"]'); const rb = await r1.boundingBox();
+  await page.mouse.move(rb.x + rb.width / 2, rb.y + rb.height / 2); await page.mouse.down(); await page.mouse.move(rb.x + rb.width / 2 + 12, rb.y + rb.height / 2, { steps: 2 });
+  await page.mouse.move(rb.x + rb.width / 2 - 60 * PXM, await rowY(3), { steps: 10 });
+  check("定期レッスン以外（一般貸出）を、定期レッスンの時間に置こうとすると赤い（今までどおり）", (await ghost.getAttribute("data-bad")) === "true");
+  await page.keyboard.press("Escape"); await page.mouse.up(); await page.waitForTimeout(300);
   await ctx.close();
 }
 

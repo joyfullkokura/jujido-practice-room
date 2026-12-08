@@ -1,7 +1,8 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fmtMin, tint } from "@/lib/types";
 import { pickRange, snap, tapPick, type Span } from "@/lib/timeline";
+import { stackClip, stackItems } from "@/lib/stack";
 
 /** 1本の予約ブロック */
 export type TLItem = Span & { id: number; color: string; tentative: boolean; used: boolean; title: string; sub: string };
@@ -32,7 +33,7 @@ const PX = QW / 15;       // 1分あたり
  * 空いているところをクリック（タップ）で範囲を選ぶ。PC はマウスでドラッグもできる。
  * 予約ブロックは onItem があれば押せる（管理画面は編集、一般の画面は押せない）。
  */
-export default function Timeline({ rows, range, hours, now, selection, onPick, onItem, onRoomTap, rules, scrollTo, topRow, pullNext, pullPrev, dragMove }: {
+export default function Timeline({ rows, range, hours, now, selection, onPick, onItem, onRoomTap, rules, scrollTo, topRow, pullNext, pullPrev, dragMove, stackOverlaps }: {
   rows: TLRow[];
   range: { open: number; close: number };
   /** その日の営業時間（外側は灰色。管理者は営業時間外も登録できる）。null は休業日 */
@@ -54,6 +55,8 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
    * パソコンのマウスで予約ブロックをつかんで、別の部屋・時間（15分刻み）へ動かす（タッチでは動かない）。
    * 8px 以上動かすまでは、ふつうのクリック。置く前に invalid が true の場所は赤い影になる（最終の判定は呼び出し側＝サーバー）。Esc でキャンセル
    */
+  /** 同じ部屋で重なっている予約（定期レッスンの2件重なり）を、その行の中で、上下2段に分けて見せる（管理画面）。重なっていない時間は、ふだんの高さ */
+  stackOverlaps?: boolean;
   dragMove?: {
     canMove: (id: number) => boolean;
     invalid: (id: number, roomId: number, span: Span) => boolean;
@@ -86,6 +89,7 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
 
   // 今の時刻付近（または指定の時刻）まで自動で横スクロール
   const boxRef = useRef<HTMLDivElement>(null);
+  const stacks = useMemo(() => (stackOverlaps ? new Map(rows.map((r) => [r.id, stackItems(r.items)])) : null), [rows, stackOverlaps]);
   const [pull, setPull] = useState<{ dir: "next" | "prev"; shown: number; ready: boolean } | null>(null);   // 引っぱっている途中の表示
   const [slide, setSlide] = useState<"next" | "prev" | null>(null);   // 切り替えたときのスライド
   // 予約ブロックの移動（マウス）
@@ -330,10 +334,14 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
                 const l = Math.max(it.start, open), r = Math.min(it.end, close);
                 if (r <= l) return null;
                 const Tag = onItem ? "button" : "div";
+                // 重なっている予約は、重なっている時間だけ、上下2段（半分の高さ）に分ける
+                const st = stacks?.get(row.id)?.get(it.id);
+                const W = (r - l) * PX - 2;
+                const clip = st ? stackClip(st.lane, st.ranges.map(([a, b]): [number, number] => [(a - l) * PX, (b - l) * PX]), W, 48) : undefined;
                 return (
                   <Tag key={it.id} type={onItem ? "button" : undefined} data-item={it.id} onClick={onItem ? () => { if (suppressClick.current) return; onItem(it.id); } : undefined}
                     onPointerDown={dragMove && dragMove.canMove(it.id) ? startMove(row, it) : undefined} data-movable={dragMove?.canMove(it.id) || undefined}
-                    title={`${fmtMin(it.start)}〜${fmtMin(it.end)} ${it.title}`}
+                    title={`${fmtMin(it.start)}〜${fmtMin(it.end)} ${it.title}`} data-lane={st ? st.lane : undefined}
                     className={`absolute inset-y-1 overflow-clip rounded-xs border-l-[3px] px-1.5 text-left text-[11px] leading-tight ${it.tentative ? "border-dashed" : ""} ${mv?.id === it.id ? "opacity-40" : dragMove?.canMove(it.id) ? "cursor-grab" : ""}`}
                     style={{
                       left: (l - open) * PX + 1, width: (r - l) * PX - 2,
@@ -341,13 +349,20 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
                       background: it.tentative ? "#fff" : tint(it.color, 0.2),
                       outline: it.tentative ? `1px dashed ${it.color}` : undefined, outlineOffset: -1,
                       color: it.tentative ? "#525252" : "#171717",
+                      clipPath: clip,
                     }}>
                     {/* 横スクロールでブロックの左端が部屋名の下に隠れても、文字は部屋名のすぐ右に残す */}
+                    {st ? (
+                      <span className="sticky inline-block max-w-full align-top" style={{ left: "calc(var(--tl-label) + 6px)", paddingTop: st.lane === 1 ? 26 : 4 }}>
+                        <span className="block truncate font-semibold tabular-nums">{fmtMin(it.start)}-{fmtMin(it.end)}{it.tentative ? " 仮" : ""} {it.title}</span>
+                      </span>
+                    ) : (
                     <span className="sticky inline-block max-w-full align-top" style={{ left: "calc(var(--tl-label) + 6px)" }}>
                       <span className="block truncate pt-1 tabular-nums text-neutral-600">{fmtMin(it.start)}-{fmtMin(it.end)}{it.tentative ? " 仮" : it.used ? " 済" : ""}</span>
                       <span className="block truncate font-semibold">{it.title}</span>
                       {it.sub && <span className="block truncate text-neutral-600">{it.sub}</span>}
                     </span>
+                    )}
                   </Tag>
                 );
               })}

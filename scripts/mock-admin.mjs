@@ -87,8 +87,9 @@ export const LESSONS = [
 export const lessonPlan = (b) => {
   const f = b.p_fields, out = [];
   for (let i = 0, d = f.starts_on; i < 5; i++, d = new Date(Date.parse(d + "T00:00:00Z") + 7 * 864e5).toISOString().slice(0, 10)) {
-    const reason = f.parking > 5 && i === 0 ? "駐車場が上限（9台）を超えます" : i === 1 ? "重複：16:00〜17:00 生徒 3" : i === 2 ? "定休日" : null;
-    out.push({ day: d, ok: !reason, reason, id: reason || b.p_dry_run ? null : 2000 + i });
+    const warn = f.parking > 5 && i === 0 ? "駐車場が9台を超えています（最大" + (f.parking + 4) + "台）" : null;   // 警告だけ：ok のまま
+    const reason = i === 1 ? "重複：16:00〜17:00 生徒 3" : i === 2 ? "定休日" : null;
+    out.push({ day: d, ok: !reason, reason: reason ?? warn, id: reason || b.p_dry_run ? null : 2000 + i });
   }
   return out;
 };

@@ -7,6 +7,7 @@ import { useShopCalendar } from "@/lib/useShopCalendar";
 import { DEFAULT_LESSON_SETTINGS, describe, explain, fetchLessonSettings, fetchReservations, fetchTeachers, fetchWindow, quotePrice, yen, type LessonSettings, type ReservationRow, type RoomRow } from "@/lib/admin";
 import { RoomInfoSheet } from "@/components/PhotoViewer";
 import DateBar, { stripOf } from "@/components/DateBar";
+import { blockersOf, type Occ } from "@/lib/overlap";
 import { countsParking, fetchShopDay, parkingPeak, parkingRuns, visitGroups, type AbsenceRow, type VisitRow } from "@/lib/shopRow";
 import { AbsenceSheet, ROW_H, ShopRowContent, VisitSheet } from "@/components/admin/ShopRow";
 import Timeline, { type TLRow } from "@/components/Timeline";
@@ -146,14 +147,23 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
     const buf = cfg.lesson_buffer_min;
     const others = rows.filter((o) => o.id !== id && isActive(o));
     const lap = (a: { start: number; end: number }, b: { start: number; end: number }) => a.start < b.end && b.start < a.end;
-    if (others.some((o) => o.room_id === roomId && lap(describe(o), span))) return true;
+    const isLesson = me.lesson_id != null;
+    // 重なり：定期レッスンは、同時に2件まで（すでに2件ある時間に置くときだけ赤）。それ以外は、何とも重ならない
+    if (blockersOf({ id, room_id: roomId, start: span.start, end: span.end, lesson: isLesson }, others.map(occOf)).length) return true;
     if (closedOf(roomId, date).some((c) => lap(c, span))) return true;
-    if (others.some((o) => o.room_id === roomId && o.lesson_id != null && lap({ start: describe(o).start - buf, end: describe(o).end + buf }, span))) return true;
-    if (me.parking > 0) {
-      const runs = parkingRuns(others.filter(countsParking).map((o) => { const x = describe(o); return { start: Math.max(0, x.start - buf), end: Math.min(24 * 60, x.end + buf), cars: o.parking }; }), []);
-      if (parkingPeak(runs, Math.max(0, span.start - buf), Math.min(24 * 60, span.end + buf)) + me.parking > cfg.parking_limit) return true;
-    }
-    return false;
+    // 定期レッスン以外を、定期レッスンの前後の余白に置くのは、目安として赤（定期レッスンどうしは、2件まで重ねられるので、余白は見ない）
+    if (!isLesson && others.some((o) => o.room_id === roomId && o.lesson_id != null && lap({ start: describe(o).start - buf, end: describe(o).end + buf }, span))) return true;
+    return false;   // 駐車場の上限は、赤にしない（確認の画面で警告を出す）
+  };
+  const occOf = (o: ReservationRow): Occ => { const x = describe(o); return { id: o.id, room_id: o.room_id, start: x.start, end: x.end, lesson: o.lesson_id != null }; };
+  /** 駐車場の警告：前後の余白を含めた台数の合計（この予約を含む）が、上限（設定）を超えるとき。超えなければ null */
+  const parkingWarn = (id: number, roomId: number, span: { start: number; end: number }) => {
+    const me = rows.find((x) => x.id === id);
+    if (!me || me.parking <= 0) return null;
+    const buf = cfg.lesson_buffer_min;
+    const runs = parkingRuns(rows.filter((o) => o.id !== id && isActive(o) && countsParking(o)).map((o) => { const x = describe(o); return { start: Math.max(0, x.start - buf), end: Math.min(24 * 60, x.end + buf), cars: o.parking }; }), []);
+    const total = parkingPeak(runs, Math.max(0, span.start - buf), Math.min(24 * 60, span.end + buf)) + me.parking;
+    return total > cfg.parking_limit ? `駐車場が${cfg.parking_limit}台を超えています（最大${total}台）` : null;
   };
   const slotLabel = (s: Slot) => `${fmtMin(s.start)}〜${fmtMin(s.end)} ${rooms.find((r) => r.id === s.room)?.name ?? s.room}`;
   const dateLabel = (d: string) => fmtDate(d).replace("(", "（").replace(")", "）");
@@ -171,6 +181,8 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
     if (cl.length) warnings.push(`予約不可枠（${cl.map((c) => c.label ?? "予約不可").join("・")}）にかかっています。`);
     if (newRoom && r.people > (newRoom.capacity ?? Infinity)) warnings.push(`定員（${newRoom.capacity}人）を超えています。`);
     if (oldRoom?.is_hall && !newRoom?.is_hall && (r.extras ?? []).length) warnings.push("ホールの追加楽器・設備は外れます。");
+    const pw = parkingWarn(id, roomId, span);   // 駐車場が上限を超えても、止めない（警告だけ）
+    if (pw) warnings.push(pw + "。");
     const req: MoveReq = {
       id, name: r.name, kind: r.lesson_id != null ? "lesson" : "booking", from: { room: r.room_id, start: f.start, end: f.end }, to: { room: roomId, start: span.start, end: span.end },
       bad: moveInvalid(id, roomId, span), category: r.category, contact: r.contact?.trim() || null, paid: r.payment === "paid", override: r.price_override, priceTotal: r.price_total, warnings,
@@ -248,7 +260,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
       )}
 
       {!failed && <>
-      <Timeline rows={tlRows} onRoomTap={(id) => setInfoRoom(id)}
+      <Timeline rows={tlRows} stackOverlaps onRoomTap={(id) => setInfoRoom(id)}
         dragMove={{
           canMove: movable, invalid: moveInvalid,
           onDrop: (id, roomId, span) => { void dropMove(id, roomId, span); },

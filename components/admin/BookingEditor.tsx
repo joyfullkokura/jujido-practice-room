@@ -6,6 +6,7 @@ import { fmtLen, fmtMin } from "@/lib/types";
 import { CATEGORIES, CATEGORY_KEYS, PAYMENTS, PAYMENT_KEYS, STATUSES, STATUS_KEYS, defaultPayment, isActive, type Category, type Payment, type Status } from "@/lib/booking";
 import { DEFAULT_LESSON_SETTINGS, describe, explain, fetchHallExtras, fetchLessonSettings, fmtStamp, quotePrice, sourceLabel, yen, type HallExtra, type LessonSettings, type Quote, type ReservationRow, type RoomRow } from "@/lib/admin";
 import { countsParking, parkingPeak, parkingRuns } from "@/lib/shopRow";
+import { blockersOf } from "@/lib/overlap";
 import BottomSheet from "@/components/BottomSheet";
 import TeacherSelect from "@/components/admin/TeacherSelect";
 import type { MoveTarget } from "@/components/admin/MoveSessionSheet";
@@ -115,8 +116,14 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
     return peak + d.parking > cfg.parking_limit ? peak : null;
   }, [ownParking, d.parking, d.status, d.date, d.start, d.end, d.id, others, cfg, initial.date]);
 
-  const conflicts = d.status === "cancelled" ? [] : others.filter((o) => o.id !== d.id && o.room_id === d.room_id && isActive(o)
-    && (() => { const x = describe(o); return x.date === d.date && x.start < d.end && d.start < x.end; })());
+  // 重なり：定期レッスンの回は、同じ部屋・同じ時間に2件まで。それ以外は、何とも重ならない（DB と同じルール）
+  const conflicts = d.status === "cancelled" ? [] : (() => {
+    const mine = { id: d.id ?? -1, room_id: d.room_id, start: d.start, end: d.end, lesson: !!d.lesson_id };
+    const act = others.filter((o) => o.id !== d.id && isActive(o) && describe(o).date === d.date);
+    const occ = (o: ReservationRow) => { const x = describe(o); return { id: o.id, room_id: o.room_id, start: x.start, end: x.end, lesson: o.lesson_id != null }; };
+    const ids = new Set(blockersOf(mine, act.map(occ)).map((b) => b.id));
+    return act.filter((o) => ids.has(o.id));
+  })();
 
   const fields = () => ({
     category: d.category, name: d.name.trim(), school: d.school.trim() || null, teacher: d.teacher.trim() || null,
@@ -137,7 +144,6 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
     if (repeat) return runSeries(true);
     if (conflicts.length) return setError("ほかの予約と重なっています。時間か部屋を変えてください。");
     if (warnings.length && !confirm(`${warnings.join("\n")}\n\nこのまま登録しますか？`)) return;
-    if (parkingOver != null) return setError(`駐車場が上限（${cfg.parking_limit}台）を超えます。この時間の定期レッスン・通常レッスンの台数は最大 ${parkingOver}台です。台数か時間を変えてください。`);
     // 台数は通常レッスン（単発）だけ。ほかの区分は 0。定期レッスンの回は「定期レッスン」のタブで設定するので触らない
     const body = { room_id: d.room_id, start_at: toISO(d.date, d.start), end_at: toISO(d.date, d.end), ...fields(),
       ...(d.lesson_id ? {} : { parking: d.category === "lesson" ? Math.max(0, Math.round(d.parking || 0)) : 0 }) };
@@ -297,7 +303,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
           {d.category === "lesson" && (d.lesson_id ? (
             <p className="col-span-2 self-end pb-2 text-sm">駐車場 <b className="tabular-nums">{d.parking}台</b><span className="block text-xs text-neutral-500">定期レッスンのタブで設定します</span></p>
           ) : (
-            <Field label="駐車場の台数" hint={`前後${cfg.lesson_buffer_min}分も含めて、駐車場の合計が上限（${cfg.parking_limit}台）を超える登録はできません`}>
+            <Field label="駐車場の台数" hint={`前後${cfg.lesson_buffer_min}分も含めて、駐車場の合計が上限（${cfg.parking_limit}台）を超えると、警告を出します（保存はできます）`}>
               <input aria-label="駐車場の台数" type="number" min={0} max={20} inputMode="numeric" value={d.parking}
                 onChange={(e) => set({ parking: Math.min(20, Math.max(0, Number(e.target.value) || 0)) })} className={`${inputCls} tabular-nums`} />
             </Field>
@@ -364,7 +370,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
 
         <div className="space-y-2">
           {!repeat && warnings.map((w) => <Notice key={w} tone="info">{w}</Notice>)}
-          {parkingOver != null && <Notice>駐車場が上限（{cfg.parking_limit}台）を超えます（この時間の定期レッスン・通常レッスンの台数は最大 {parkingOver}台）。</Notice>}
+          {parkingOver != null && <Notice tone="info">駐車場が{cfg.parking_limit}台を超えています（最大{parkingOver + d.parking}台）。保存はできます。</Notice>}
           {!repeat && conflicts.length > 0 && (
             <Notice>重複：{conflicts.map((o) => `${describe(o).time} ${o.name}`).join("、")}</Notice>
           )}

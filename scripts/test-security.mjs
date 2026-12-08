@@ -678,7 +678,8 @@ if (!has004) {
       const S0 = (await a.from("shop_settings").select("lesson_buffer_min, parking_limit, parking_notice_threshold").eq("id", 1).single()).data;
       const lim = S0.parking_limit, buf = S0.lesson_buffer_min, pA = Math.max(1, lim - 4);
       const allOk = (x) => !x.error && (x.data ?? []).length > 0 && x.data.every((y) => y.ok);
-      const allParking = (x) => !x.error && (x.data ?? []).length > 0 && x.data.every((y) => !y.ok && (y.reason ?? "").startsWith("駐車場"));
+      // 027 から、駐車場の上限は拒否ではなく警告：ok のまま、reason に「駐車場が◯台を超えています（最大◯台）」が入る
+      const allParking = (x) => !x.error && (x.data ?? []).length > 0 && x.data.every((y) => y.ok && /^駐車場が\d+台を超えています（最大\d+台）$/.test(y.reason ?? "") && (y.reason ?? "").startsWith(`駐車場が${lim}台`));
 
       // 権限：一般の人・管理者でないユーザー・内部用の関数
       r = await sb.from("lessons").select("id");
@@ -755,11 +756,12 @@ if (!has004) {
       if (OTHER) {
         const overlapOpts = { course: "__T_B__", room_id: OTHER, start_time: "16:30", end_time: "17:30" };
         r = await mk({ ...overlapOpts, parking: 5 }, true);
-        check(`駐車場：時間が重なるレッスンの合計（${pA}+5=${pA + 5}台）が上限（${lim}台）を超える日は、理由つきで知らせる`, allParking(r), desc(r));
+        check(`駐車場：時間が重なるレッスンの合計（${pA}+5=${pA + 5}台）が上限（${lim}台）を超える日は、警告つき（ok のまま）で知らせる`, allParking(r), desc(r));
         r = await mk({ ...overlapOpts, parking: 5 }, false);
-        check("上限を超える登録は DB が拒否する (PK001)", r.error?.code === "PK001", desc(r));
-        r = await a.from("lessons").select("id").eq("course", "__T_B__");
-        check("拒否された定期レッスンは作られない", r.data?.length === 0, desc(r));
+        check("上限を超えても、登録できる（拒否しない。警告の文つきで、仮押さえができる）", allParking(r) && (r.data ?? []).every((x) => x.id), desc(r));
+        const lessonB0 = (await a.from("lessons").select("id").eq("course", "__T_B__")).data ?? [];
+        check("上限を超えて登録した定期レッスンは作られている", lessonB0.length === 1, desc(r));
+        if (lessonB0[0]) await a.rpc("end_lesson", { p_id: lessonB0[0].id, p_from: d1 });   // 以降のテストの台数に数えないよう、仮押さえを外す
 
         const touch = 17 * 60 + 2 * buf;
         r = await mk({ course: "__T_B__", room_id: OTHER, start_time: hm2(touch), end_time: hm2(touch + 60), parking: 5 }, true);
@@ -788,8 +790,10 @@ if (!has004) {
         check("時間が重ならなければ、上限いっぱいの台数でも登録できる", allOk(r), desc(r));
       }
       r = await a.rpc("update_lesson", { p_id: lessonA?.id, p_fields: lf({ parking: lim + 1 }) });
-      check("上限を超える台数への変更は拒否 (PK001)", r.error?.code === "PK001", desc(r));
-      check("拒否されたとき、台数はそのまま", (await a.from("lessons").select("parking").eq("id", lessonA?.id).single()).data?.parking === pA);
+      check("上限を超える台数への変更も、拒否しない（警告だけ）", !r.error, desc(r));
+      check("台数が変わっている", (await a.from("lessons").select("parking").eq("id", lessonA?.id).single()).data?.parking === lim + 1);
+      r = await a.rpc("update_lesson", { p_id: lessonA?.id, p_fields: lf({ parking: pA }) });
+      check("台数を元に戻せる", !r.error && (await a.from("lessons").select("parking").eq("id", lessonA?.id).single()).data?.parking === pA, desc(r));
 
       // 編集・終了・延長
       r = await a.rpc("update_lesson", { p_id: lessonA?.id, p_fields: lf({ teacher: "__T_TEACH__", plan_count: 3, monthly_fee: 15000, venue_rate: null, venue_fee: 3000 }) });
@@ -908,7 +912,7 @@ if (!has004) {
           const psM = (await rowsOf(lessonP)).filter((x) => x.day.startsWith(M));
           const qOpts = { course: "__T_Q__", room_id: third, start_time: "14:00", end_time: "15:00", parking: 5 };
           r = await mk(qOpts, true, 42);
-          check(`駐車場：仮押さえのままの定期（${pA}台）と重なると、${pA + 5}台で上限（${lim}台）を超える`, allParking(r), desc(r));
+          check(`駐車場：仮押さえのままの定期（${pA}台）と重なると、${pA + 5}台で上限（${lim}台）を超える（警告）`, allParking(r), desc(r));
           await confirmM(M, [{ lesson: lessonP, days: psM.slice(1).map((x) => x.day) }]);
           r = await mk(qOpts, true, 42);
           const dayOk = (day) => (r.data ?? []).find((x) => x.day === day)?.ok;
@@ -1233,6 +1237,108 @@ if (!has004) {
         check("来店予定・不在の追加と削除が変更履歴に残る", au4.filter((x) => x.table_name === "visits").length >= 2 && au4.filter((x) => x.table_name === "absences").length >= 2, `${au4.length}件`);
       }
 
+      // ───────── 027：定期レッスンの2件重なり／駐車場は警告だけ ─────────
+      console.log("--- 定期レッスンの2件重なり・駐車場は警告だけ（migration 027）");
+      {
+        const d27 = plusD(84);   // dS（70日後）より後の、同じ曜日の日。部屋 ROOM の時間は、ここでだけ使う
+        const mk27 = (course, s, e, o = {}, dry = false) => a.rpc("create_lesson", { p_fields: lf({ course, start_time: s, end_time: e, starts_on: d27, parking: 0, ...o }), p_dry_run: dry, p_horizon_days: 7 });
+        const day27 = (x) => (x.data ?? []).find((y) => y.day === d27);
+        const ids27 = [];
+        const reg27 = async (course, s, e, o = {}) => { const x = await mk27(course, s, e, o); const l = (await a.from("lessons").select("id").eq("course", course)).data?.[0]?.id; if (l) ids27.push(l); return x; };
+        const rowAt = async (lid, hm) => (await a.from("reservations").select("id, start_at, status").eq("lesson_id", lid).is("deleted_at", null)).data?.find((x) => Date.parse(x.start_at) === Date.parse(at(hm, d27)));
+        const lessonsAt = async (hm) => ((await a.from("reservations").select("id, lesson_id, start_at").eq("room_id", ROOM).is("deleted_at", null).not("status", "in", "(cancelled,released)").not("lesson_id", "is", null)).data ?? []).filter((x) => Date.parse(x.start_at) === Date.parse(at(hm, d27)));
+        const bad = (x) => x.error?.code === "23P01";
+        const pk = Math.floor(lim / 2) + 1;   // 2件重ねると、合計 pk×2 台で上限を超える
+
+        // 1件目・2件目：同じ部屋・同じ時間に2件まで
+        r = await reg27("__T_O1__", "10:00", "11:00", { parking: pk });
+        check("2件重ね①：1件目は登録できる", !r.error && day27(r)?.ok === true && !!day27(r)?.id, desc(r));
+        r = await mk27("__T_O2__", "10:00", "11:00", { parking: pk }, true);
+        check("2件重ね②：同じ部屋・同じ時間の2件目は、確認で登録できる（重複ではない）。台数の合計が上限を超えるので、警告つき", day27(r)?.ok === true && (day27(r)?.reason ?? "").startsWith(`駐車場が${lim}台を超えています（最大`), desc(r));
+        r = await reg27("__T_O2__", "10:00", "11:00", { parking: pk });
+        check("2件重ね③：2件目も登録できる（警告つきで、仮押さえができる）", !r.error && day27(r)?.ok === true && !!day27(r)?.id, desc(r));
+        check("同じ部屋・同じ時間に、定期レッスンが2件入っている", (await lessonsAt("10:00")).length === 2);
+        // 3件目は拒否
+        r = await mk27("__T_O3__", "10:00", "11:00", {}, true);
+        check("3件目は拒否（確認：重複の理由つき）", day27(r)?.ok === false && (day27(r)?.reason ?? "").startsWith("重複"), desc(r));
+        r = await reg27("__T_O3__", "10:00", "11:00");
+        check("3件目は登録されない（その日の仮押さえはできない）", day27(r)?.ok === false && (await lessonsAt("10:00")).length === 2, desc(r));
+        // ずれて重なる3件（同時に3件になる時刻がある）は拒否
+        r = await mk27("__T_O4__", "10:30", "11:30", {}, true);
+        check("ずれて重なる3件目（10:30〜11:30）も、同時に3件になる時刻があるので拒否", day27(r)?.ok === false && (day27(r)?.reason ?? "").startsWith("重複"), desc(r));
+        r = await mk27("__T_O4__", "09:30", "10:15", {}, true);
+        check("手前にずれて重なる3件目（9:30〜10:15）も拒否", day27(r)?.ok === false && (day27(r)?.reason ?? "").startsWith("重複"), desc(r));
+        r = await mk27("__T_O4__", "11:00", "12:00", {}, true);
+        check("終わりと始まりが接するだけ（11:00〜12:00）は重ならない", day27(r)?.ok === true, desc(r));
+
+        // 定期レッスンと、それ以外は、重ならない
+        const rent = (s, e, o = {}) => a.from("reservations").insert({ room_id: ROOM, start_at: at(s, d27), end_at: at(e, d27), name: "__TEST__", category: "rental", ...o }).select("id");
+        r = await rent("10:30", "10:45");
+        check("定期レッスンが入っている時間に、一般貸出は入れられない (23P01)", bad(r), desc(r));
+        r = await rent("10:30", "10:45", { category: "lesson" });
+        check("単発の通常レッスン（定期ではない）も、定期レッスンの時間には入れられない (23P01)", bad(r), desc(r));
+        r = await rent("10:30", "10:45", { category: "maint", payment: "free" });
+        check("メンテナンスも、定期レッスンの時間には入れられない (23P01)", bad(r), desc(r));
+        r = await sb.rpc("create_reservation", { p_room_id: ROOM, p_start_at: at("10:30", d27), p_end_at: at("10:45", d27), p_name: "__TEST__" });
+        check("一般の予約画面からも、定期レッスンが1件でも入っている時間は予約できない (23P01)", bad(r), desc(r));
+        r = await sb.from("booked_slots").select("*").eq("room_id", ROOM).eq("start_at", at("10:00", d27));
+        check("一般の人には、重なった2件が時間帯だけ見える（名前などは出ない）", (r.data?.length ?? 0) >= 1 && Object.keys(r.data[0]).sort().join(",") === "end_at,is_maint,room_id,start_at", desc(r));
+        r = await rent("12:00", "13:00");
+        const rentId = r.data?.[0]?.id;
+        check("定期レッスンのない時間には、一般貸出が入る", !!rentId, desc(r));
+        r = await mk27("__T_O5__", "12:00", "13:00", {}, true);
+        check("一般貸出がある時間には、定期レッスンを入れられない（確認：重複）", day27(r)?.ok === false && (day27(r)?.reason ?? "").startsWith("重複"), desc(r));
+        r = await mk27("__T_O5__", "12:30", "13:30", {}, true);
+        check("一般貸出に一部だけ重なる時間も、入れられない", day27(r)?.ok === false && (day27(r)?.reason ?? "").startsWith("重複"), desc(r));
+
+        // 臨時変更（移動）・元に戻す・取り消しからの復帰
+        await reg27("__T_O6__", "14:00", "15:00");
+        const l6 = ids27.at(-1);
+        const row6 = await rowAt(l6, "14:00");
+        const mv27 = (row, s, e) => a.rpc("move_lesson_session", { p_reservation: row.id, p_start: at(s, d27), p_end: at(e, d27), p_room: ROOM });
+        check("移動の準備：14:00 の1件がある", !!row6);
+        r = await mv27(row6, "10:00", "11:00");
+        check("臨時変更：すでに2件ある時間（10:00〜11:00）へ移すと拒否 (23P01)", bad(r), desc(r));
+        r = await mv27(row6, "10:30", "11:30");
+        check("臨時変更：ずれて3件目になる時間（10:30〜11:30）へ移すのも拒否 (23P01)", bad(r), desc(r));
+        r = await mv27(row6, "12:00", "13:00");
+        check("臨時変更：一般貸出がある時間へ移すのは拒否 (23P01)", bad(r), desc(r));
+        r = await mv27(row6, "15:00", "16:00");
+        check("臨時変更：空いている時間（15:00〜16:00）へは移せる", !r.error, desc(r));
+        await reg27("__T_O7__", "14:00", "15:00");
+        r = await reg27("__T_O8__", "14:00", "15:00");
+        check("元の枠（14:00〜15:00）に、別の定期レッスンが2件入った", day27(r)?.ok === true && (await lessonsAt("14:00")).length === 2, desc(r));
+        r = await a.rpc("unmove_lesson_session", { p_reservation: row6.id });
+        check("元に戻すとき、元の枠がすでに2件だと、3件目になるので戻せない (23P01)", bad(r), desc(r));
+        await reg27("__T_O9__", "15:00", "16:00");
+        const row9 = await rowAt(ids27.at(-1), "15:00");
+        const row8 = await rowAt(ids27.at(-2), "14:00");
+        r = await mv27(row8, "15:00", "16:00");
+        check("臨時変更：移した回と別の定期で、すでに2件ある時間（15:00〜16:00）へ、3件目として移すのは拒否 (23P01)", bad(r) && !!row9, desc(r));
+        // 取り消し→復帰
+        const row7 = await rowAt(ids27.at(-3), "14:00");
+        r = await a.from("reservations").update({ status: "cancelled" }).eq("id", row7?.id).select("id");
+        check("取り消しにできる", !r.error, desc(r));
+        r = await reg27("__T_OA__", "14:00", "15:00");
+        r = await reg27("__T_OB__", "14:00", "15:00");
+        const nowAt14 = (await lessonsAt("14:00")).length;
+        r = await a.from("reservations").update({ status: "confirmed" }).eq("id", row7?.id).select("id");
+        check(`取り消しを戻すとき、その時間にすでに2件あると、3件目になるので戻せない (23P01)（いま14:00は${nowAt14}件）`, nowAt14 >= 2 ? bad(r) : !r.error, desc(r));
+
+        // 駐車場：警告だけ（拒否しない）
+        r = await mk27("__T_OP__", "13:00", "14:00", { parking: lim + 1 }, true);
+        check(`駐車場が上限（${lim}台）を超える ${lim + 1}台でも、確認は ok のまま、警告の文が入る`, day27(r)?.ok === true && (day27(r)?.reason ?? "").startsWith(`駐車場が${lim}台を超えています（最大`), desc(r));
+        r = await reg27("__T_OP__", "13:00", "14:00", { parking: lim + 1 });
+        const rowP = ids27.length ? await rowAt(ids27.at(-1), "13:00") : null;
+        check("上限を超えていても、登録できる（台数もそのまま入る）", !r.error && day27(r)?.ok === true && !!rowP, desc(r));
+        r = await a.from("reservations").select("parking").eq("id", rowP?.id).single();
+        check("入った台数は、上限を超えた台数のまま", r.data?.parking === lim + 1, desc(r));
+
+        // 後片づけ：この節の定期レッスンは終わらせ、一般貸出は取り消す（ほかのテストの台数・延長に影響させない）
+        for (const id of ids27) await a.rpc("end_lesson", { p_id: id, p_from: d27 });
+        if (rentId) await a.from("reservations").update({ status: "cancelled" }).eq("id", rentId).select("id");
+      }
+
       // ───────── 単発の「通常レッスン」の駐車場の台数（migration 018）。テストデータは __TEST__・2099年だけ ─────────
       const dS = plusD(70);   // 定期のテスト（d1 から最大42日）より後の、同じ曜日の日。ほかのテストの定期・予約がない日（部屋 ROOM には延長した定期があるが、台数0）
       const single = (room, s, e, o = {}) => a.from("reservations").insert({ room_id: room, start_at: at(s, dS), end_at: at(e, dS), name: "__TEST__", category: "lesson", ...o }).select("id");
@@ -1252,7 +1358,7 @@ if (!has004) {
         r = await a.from("reservations").insert({ room_id: third15, start_at: at("16:00", dS), end_at: at("17:00", dS), name: "__TEST__", category: "rental", parking: 1 }).select("id");
         check("通常レッスン以外の区分に台数は入れられない (23514)", r.error?.code === "23514", desc(r));
         r = await a.from("reservations").insert({ room_id: third15, start_at: at("16:00", dS), end_at: at("17:00", dS), name: "__TEST__", category: "lesson", parking: 21 }).select("id");
-        check("21台は拒否（列の制限 23514 か、駐車場の上限 PK001 のどちらかで止まる。上限の判定のほうが先に働く）", r.error?.code === "23514" || r.error?.code === "PK001", desc(r));
+        check("21台は拒否（列の制限 23514。駐車場の上限は警告だけなので、列の制限で止まる）", r.error?.code === "23514", desc(r));
         r = await sb.from("reservations").update({ parking: 1 }).eq("id", s1).select();
         check("一般の人は台数を書き込めない", denied(r), desc(r));
         r = await a.from("reservations").update({ lesson_id: 1 }).eq("id", s1).select();
@@ -1260,7 +1366,8 @@ if (!has004) {
 
         // 上限の判定：単発も数える（前後の余白を含む）
         r = await single(OTHER, "14:30", "15:30", { parking: lim - 4 });
-        check(`単発どうしでも、重なる台数の合計が上限（${lim}台）を超えれば DB が拒否する（5＋${lim - 4}＝${lim + 1}台）(PK001)`, r.error?.code === "PK001", desc(r));
+        check(`単発どうしでも、重なる台数の合計が上限（${lim}台）を超えて（5＋${lim - 4}＝${lim + 1}台）も、DB は拒否しない（警告は画面が出す）`, !r.error && !!r.data?.[0]?.id, desc(r));
+        if (r.data?.[0]?.id) await a.from("reservations").update({ status: "cancelled" }).eq("id", r.data[0].id).select("id");   // 次の確認のために取り消す（同じ部屋・同じ時間なので）
         r = await single(OTHER, "14:30", "15:30", { parking: lim - 5 });
         const s2 = r.data?.[0]?.id;
         check(`ちょうど上限（5＋${lim - 5}＝${lim}台）までは入る`, !!s2, desc(r));
@@ -1268,11 +1375,12 @@ if (!has004) {
         if (fourth) {
           r = await mk({ course: "__T_S__", room_id: fourth, start_time: "14:00", end_time: "15:00", parking: 1, starts_on: dS }, true, 14);
           const hit = (r.data ?? []).find((x) => x.day === dS);
-          check("定期レッスンの登録でも、同じ時間の単発の台数を数える（その日だけ「駐車場が上限を超えます」。ほかの週は登録できる）", !r.error && hit && !hit.ok && (hit.reason ?? "").startsWith("駐車場")
-            && (r.data ?? []).filter((x) => x.day !== dS).length === 2 && (r.data ?? []).filter((x) => x.day !== dS).every((x) => x.ok), (r.data ?? []).map((x) => `${x.day.slice(5)}:${x.ok ? "○" : "×"}`).join(" "));
+          check("定期レッスンの登録でも、同じ時間の単発の台数を数える（その日だけ「駐車場が◯台を超えています」の警告つき。ほかの週は警告なし。どの日も登録できる）", !r.error && hit && hit.ok && (hit.reason ?? "").startsWith("駐車場が")
+            && (r.data ?? []).filter((x) => x.day !== dS).length === 2 && (r.data ?? []).filter((x) => x.day !== dS).every((x) => x.ok && !x.reason), (r.data ?? []).map((x) => `${x.day.slice(5)}:${x.ok ? "○" : "×"}${x.reason ? "!" : ""}`).join(" "));
         }
         r = await a.from("reservations").update({ parking: lim }).eq("id", s2).select("id");
-        check("あとから台数を増やして上限を超える変更も拒否 (PK001)", r.error?.code === "PK001", desc(r));
+        check("あとから台数を増やして上限を超える変更も、拒否しない（警告だけ）", !r.error, desc(r));
+        await a.from("reservations").update({ parking: lim - 5 }).eq("id", s2).select("id");
 
         // 一般の画面の案内：単発の台数も入る。部屋の前後の余白（グレー）は定期レッスンだけのまま
         r = await info15(dS, dS);

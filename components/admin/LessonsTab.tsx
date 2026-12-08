@@ -210,7 +210,6 @@ function LessonSheet({ form: initial, rooms, onClose, onDone, onVenueFees }: { f
     );
   }
 
-  const parkingNg = plan?.some((r) => !r.ok && (r.reason ?? "").startsWith("駐車場"));
   return (
     <BottomSheet wide onClose={onClose} label={isNew ? "定期レッスンの登録" : "定期レッスンの編集"}>
       <form noValidate onSubmit={check} className="space-y-5 pt-1">
@@ -267,7 +266,7 @@ function LessonSheet({ form: initial, rooms, onClose, onDone, onVenueFees }: { f
           <Field label="会場費（円）" hint="どちらか一方を入れるともう一方が自動計算されます">
             <input aria-label="会場費（円）" type="number" min={0} inputMode="numeric" value={f.fee.venue ?? ""} onChange={(e) => set({ fee: setVenue(f.fee, num(e.target.value)) })} className={`${inputCls} tabular-nums`} />
           </Field>
-          <Field label="駐車場（台）" hint="前後の余白を含めて、合計が上限を超える登録はできません">
+          <Field label="駐車場（台）" hint="前後の余白を含めて、合計が上限を超えると、確認の一覧で警告を出します（登録はできます）">
             <input aria-label="駐車場" type="number" min={0} max={20} inputMode="numeric" value={f.parking} onChange={(e) => set({ parking: Number(e.target.value) })} className={`${inputCls} tabular-nums`} />
           </Field>
           {share != null && <p className="col-span-2 self-end pb-2 text-xs text-neutral-600 tabular-nums md:col-span-3">講師の手取り（目安）：{yen(f.fee.fee ?? 0)} − 会場費 {yen(f.fee.venue ?? 0)} ＝ <b>{yen(share)}</b></p>}
@@ -289,9 +288,8 @@ function LessonSheet({ form: initial, rooms, onClose, onDone, onVenueFees }: { f
               {plan.some((r) => !r.ok) && <span className="text-red-700">　作れない {plan.filter((r) => !r.ok).length}件</span>}
             </p>
             {plan.some((r) => !r.ok) && <SkipList rows={plan.filter((r) => !r.ok)} />}
-            {parkingNg
-              ? <Notice>駐車場が上限を超える日があるため、登録できません。台数か曜日・時間を変えてください。</Notice>
-              : <Button variant="primary" disabled={busy || !plan.some((r) => r.ok)} onClick={register}>{busy ? "登録中…" : `${plan.filter((r) => r.ok).length}件を仮押さえして登録する`}</Button>}
+            {plan.some((r) => r.ok && r.reason) && <WarnList rows={plan.filter((r) => r.ok && r.reason)} />}
+            <Button variant="primary" disabled={busy || !plan.some((r) => r.ok)} onClick={register}>{busy ? "登録中…" : `${plan.filter((r) => r.ok).length}件を仮押さえして登録する`}</Button>
           </div>
         )}
 
@@ -305,6 +303,20 @@ function LessonSheet({ form: initial, rooms, onClose, onDone, onVenueFees }: { f
         </div>
       </form>
     </BottomSheet>
+  );
+}
+
+/** 登録はできるが、注意が要る日（駐車場が上限を超える日など）。ok のまま、reason に警告の文が入る */
+function WarnList({ rows }: { rows: PlanRow[] }) {
+  return (
+    <div data-testid="plan-warn">
+      <p className="mb-1 text-sm font-semibold text-amber-800">注意（登録はできます）：{rows.length}日</p>
+      <ul className="divide-y divide-amber-200 border-y border-amber-300 bg-amber-50 text-sm" aria-label="注意の日">
+        {rows.map((r) => (
+          <li key={r.day} className="flex gap-3 px-2 py-1.5"><span className="w-28 shrink-0 tabular-nums">{fmtDate(r.day)}</span><span className="text-amber-900">{r.reason}</span></li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
