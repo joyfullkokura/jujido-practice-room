@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { fmtDate, nowJST } from "@/lib/date";
@@ -34,7 +35,7 @@ export default function SearchTab({ rooms, onBook }: { rooms: RoomRow[]; onBook:
     setError(""); setBusy(true);
     const { data, error } = await supabase.rpc("search_free_rooms", { p_date: date, p_start_min: start, p_minutes: len, p_people: Math.max(1, people), p_keyword: kw });
     setBusy(false);
-    if (error) { setHits(null); return setError(explain(error)); }
+    if (error) { setHits(null); return fail("検索", error); }
     setHits(data as Hit[]);
   }
 

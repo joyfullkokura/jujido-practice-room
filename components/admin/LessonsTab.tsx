@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { WEEKDAYS, fmtDate, nowJST } from "@/lib/date";
@@ -168,21 +169,21 @@ function LessonSheet({ form: initial, rooms, onClose, onDone, onVenueFees }: { f
     setBusy(true);
     const { data, error } = await supabase.rpc("create_lesson", { p_fields: payload(), p_dry_run: true });
     setBusy(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("確認", error);
     setPlan(data as PlanRow[]);
   }
   async function register() {
     setBusy(true);
     const { data, error } = await supabase.rpc("create_lesson", { p_fields: payload(), p_dry_run: false });
     setBusy(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("登録", error);
     setPlan(null); setDone(data as PlanRow[]);
   }
   async function save() {
     setBusy(true);
     const { error } = await supabase.rpc("update_lesson", { p_id: f.id, p_fields: payload() });
     setBusy(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("保存", error);
     onDone();
   }
   async function end() {
@@ -191,7 +192,7 @@ function LessonSheet({ form: initial, rooms, onClose, onDone, onVenueFees }: { f
     setBusy(true);
     const { data, error } = await supabase.rpc("end_lesson", { p_id: f.id, p_from: from });
     setBusy(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("終了", error);
     alert(`${data ?? 0}件の予約を削除し、枠を開放しました。`);
     onDone();
   }

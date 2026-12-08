@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { explain, fetchTeachers, type TeacherRow } from "@/lib/admin";
@@ -24,13 +25,13 @@ export default function TeachersTab() {
     const n = name.trim();
     if (!n) return;
     const { error } = await supabase.from("teachers").insert({ name: n, sort_order: (list.at(-1)?.sort_order ?? 0) + 1 });
-    if (error) return setError(error.code === "23505" ? "同じ名前の講師がすでにいます。" : explain(error));
+    if (error) return fail("保存", error, error.code === "23505" ? "同じ名前の講師がすでにいます。" : undefined);
     setName(""); load();
   }
   async function save(t: TeacherRow) {
     setError(""); setInfo("");
     const { error } = await supabase.from("teachers").update({ name: t.name.trim(), active: t.active, sort_order: t.sort_order }).eq("id", t.id);
-    if (error) return setError(error.code === "23505" ? "同じ名前の講師がすでにいます。" : explain(error));
+    if (error) return fail("保存", error, error.code === "23505" ? "同じ名前の講師がすでにいます。" : undefined);
     setInfo(`「${t.name}」を保存しました。`); load();
   }
 

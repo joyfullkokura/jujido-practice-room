@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { explain } from "@/lib/admin";
@@ -46,7 +47,7 @@ export default function NotifyTab({ onChanged }: { onChanged?: () => void }) {
     const b = await supabase.from("shop_settings").update({ max_days_ahead: lim.max_days_ahead, ip_limit_hour: lim.ip_limit_hour, ip_limit_day: lim.ip_limit_day,
       ...(lim.cancel_deadline_min !== undefined ? { cancel_deadline_min: lim.cancel_deadline_min, cancel_try_hour: lim.cancel_try_hour } : {}) }).eq("id", 1);
     setBusy(false);
-    if (a.error || b.error) return setError(explain((a.error ?? b.error)!));
+    if (a.error || b.error) return fail("設定の保存", (a.error ?? b.error)!);
     setInfo("保存しました。");
     onChanged?.();
   }
@@ -54,7 +55,7 @@ export default function NotifyTab({ onChanged }: { onChanged?: () => void }) {
     setError(""); setInfo(""); setBusy(true);
     const { error } = await supabase.rpc("mail_send_test");
     setBusy(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("テストメールの送信", error);
     setInfo("テストメールを送る手続きをしました。1〜2分後に、下の記録が「送信済み」になります（「状態を更新」を押すと、すぐ確認できます）。");
     await load();
   }
@@ -62,14 +63,14 @@ export default function NotifyTab({ onChanged }: { onChanged?: () => void }) {
     setError(""); setInfo(""); setBusy(true);
     const { error } = await supabase.rpc("mail_outbox_sweep");
     setBusy(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("再送の実行", error);
     await load(); onChanged?.();
   }
   async function retry(id: number) {
     setError(""); setInfo(""); setBusy(true);
     const { error } = await supabase.rpc("mail_outbox_retry", { p_id: id });
     setBusy(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("再送", error);
     await load(); onChanged?.();
   }
   const numLim = (k: keyof BookingLimits, label: string, hint: string) => (

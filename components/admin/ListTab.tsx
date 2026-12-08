@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { addDays, fmtDate, nowJST } from "@/lib/date";
@@ -38,7 +39,7 @@ export default function ListTab({ rooms }: { rooms: RoomRow[] }) {
   const setRowStatus = async (r: ReservationRow, s: St) => {
     if (s === "cancelled" && !confirm(`${r.name} さんの予約をキャンセルしますか？`)) return;
     const { error } = await supabase.from("reservations").update({ status: s }).eq("id", r.id);
-    if (error) return setError(explain(error));   // alert は使わず、画面の中に出す（load() が成功すれば消える）
+    if (error) return fail("状態の変更", error);   // alert は使わず、画面の中に出す（load() が成功すれば消える）
     load();
   };
 

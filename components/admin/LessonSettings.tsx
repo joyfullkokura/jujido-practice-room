@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { DEFAULT_LESSON_SETTINGS, explain, fetchLessonSettings, type LessonSettings } from "@/lib/admin";
@@ -19,7 +20,7 @@ export default function LessonSettingsTab() {
     const { error } = await supabase.from("shop_settings").update({
       lesson_buffer_min: s.lesson_buffer_min, parking_limit: s.parking_limit, parking_notice_threshold: s.parking_notice_threshold,
       lesson_warn_from_day: s.lesson_warn_from_day }).eq("id", 1);
-    if (error) return setError(explain(error));
+    if (error) return fail("設定の保存", error);
     setInfo("保存しました。これから登録・保存する予約の判定に使われます（すでに入っている予約は変わりません）。");
   }
   const num = (k: keyof LessonSettings, label: string, hint: string, step = 1) => (

@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { addDays, fmtDate, fromISO, nowJST, toISO, weekday, WEEKDAYS } from "@/lib/date";
@@ -96,7 +97,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
 
   const undo = async (r: ReservationRow) => {
     const { error } = await supabase.from("reservations").update({ status: "confirmed" }).eq("id", r.id);
-    if (error) return setError(explain(error));
+    if (error) return fail("取り消しの戻し", error);
     setReloadKey((k) => k + 1);
   };
 
@@ -206,7 +207,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
       : await supabase.from("reservations").update({ room_id: req.to.room, start_at: toISO(date, req.to.start), end_at: toISO(date, req.to.end), extras: newRoom?.is_hall ? (r?.extras ?? []) : [] }).eq("id", req.id);
     setMoveBusy(false);
     setMoveReq(null);
-    if (error) return setError(explain(error));   // 最終の判定はサーバー：置けなければ理由を出す
+    if (error) return fail(req.kind === "lesson" ? "臨時変更" : "移動", error);   // 最終の判定はサーバー：置けなければ理由を出す
     setError("");
     setReloadKey((k) => k + 1);
     showUndo({ id: req.id, name: req.name, kind: req.kind, prev: req.from, extras: r?.extras ?? [] });
@@ -220,7 +221,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
     const { error } = u.kind === "lesson"
       ? await supabase.rpc("unmove_lesson_session", { p_reservation: u.id })
       : await supabase.from("reservations").update({ room_id: u.prev.room, start_at: toISO(date, u.prev.start), end_at: toISO(date, u.prev.end), extras: rooms.find((x) => x.id === u.prev.room)?.is_hall ? u.extras : [] }).eq("id", u.id);
-    if (error) return setError(explain(error));
+    if (error) return fail("元に戻す", error);
     setError("");
     setReloadKey((k) => k + 1);
   }
@@ -333,7 +334,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
               </p>
             )}
             {moveReq.paid && <p className="text-sm font-semibold" data-testid="move-paid">入金済みです。</p>}
-            {moveReq.warnings.length > 0 && <Notice tone="info">{moveReq.warnings.join(" ")}</Notice>}
+            {moveReq.warnings.length > 0 && <Notice tone="warn">{moveReq.warnings.join(" ")}</Notice>}
             {moveReq.bad && <Notice>この場所は、ほかの予約・予約不可・前後の余白・駐車場の上限にかかっている可能性があります。変更を押すと、サーバーが最終の判定をします。</Notice>}
             <div className="flex gap-2">
               <Button variant="primary" className="min-w-28" disabled={moveBusy} onClick={commitMove}>{moveBusy ? "変更中…" : "変更する"}</Button>

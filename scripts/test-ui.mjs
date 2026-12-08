@@ -759,6 +759,21 @@ async function trackPoint(page, room, time) {
   check("作れない日（重複）には、理由と「定期レッスンがすでに2件…」の説明が出る", plan2.includes("重複：16:00〜17:00") && plan2.includes("定期レッスンがすでに2件"), plan2.slice(0, 200));
   check("警告は「注意（登録はできます）」の一覧に出て、「作れない」には数えない", await dlg.getByTestId("plan-warn").count() === 1 && !plan2.includes("作れない 3件"));
   check("上限を超える日があっても「登録する」ボタンは押せる", await dlg.getByRole("button", { name: /仮押さえして登録する/ }).isEnabled());
+  const failCreate = (r) => r.request().postDataJSON()?.p_dry_run === false ? r.fulfill({ status: 409, json: { code: "23P01", message: "conflicting key value violates exclusion constraint" } }) : r.fallback();
+  await page.route(/\/rest\/v1\/rpc\/create_lesson/, failCreate);
+  await dlg.getByRole("button", { name: /仮押さえして登録する/ }).click();
+  await page.waitForTimeout(500);
+  {
+  const ad = page.getByRole("alertdialog");
+  check("定期レッスンの登録を断られたとき：画面の真ん中にポップアップ（alertdialog）が出る。見出しは「登録できませんでした」、理由つき、押すまで消えない", await ad.count() === 1 && ((await ad.getByRole("heading").textContent()) ?? "") === "登録できませんでした" && ((await ad.textContent()) ?? "").includes("定期レッスンがすでに2件") && ((await ad.textContent()) ?? "").includes("×"), (await ad.textContent().catch(() => "")) ?? "");
+  await page.waitForTimeout(1500);
+  check("定期レッスンの登録を断られたとき：時間がたっても消えない。後ろの操作は止まる（背景が全面を覆う）", await ad.count() === 1 && await page.getByTestId("fail-backdrop").evaluate((e) => { const r = e.getBoundingClientRect(); return r.width >= innerWidth - 1 && r.height >= innerHeight - 1; }));
+  await ad.getByRole("button", { name: "閉じる" }).click();
+  await page.waitForTimeout(300);
+  check("定期レッスンの登録を断られたとき：「閉じる」で消える", await ad.count() === 0);
+  }
+  check("警告（9台超）は、ポップアップではなく黄色の帯のまま（登録の確認の一覧）", await dlg.getByTestId("plan-warn").count() === 1);
+  await page.unroute(/\/rest\/v1\/rpc\/create_lesson/, failCreate);
   await closeSheet(page);
 
   console.log("--- 管理画面：定期レッスンの編集・終了");
@@ -1335,14 +1350,16 @@ async function trackPoint(page, room, time) {
   await page.route(/\/rest\/v1\/reservations/, failPatch);
   await page.getByRole("button", { name: "取り消す" }).first().click();
   await page.waitForTimeout(400);
-  check("予約表の「取り消す」が失敗すると、画面の中にエラーが出る（alert は出ない）", await page.getByText(/権限|できません|失敗|エラー/).count() >= 1 && dialogs === 0, `dialogs=${dialogs}`);
+  check("予約表の「取り消す」が失敗すると、画面の中にポップアップ（alertdialog）が出る（ブラウザの alert は出ない）", await page.getByRole("alertdialog").getByText(/権限|できません|失敗|エラー/).count() >= 1 && dialogs === 0, `dialogs=${dialogs}`);
+  await page.getByRole("alertdialog").getByRole("button", { name: "閉じる" }).click();
+  await page.waitForTimeout(200);
 
   // 3. 一覧の状態変更が失敗：同じく画面の中にエラー
   await page.getByRole("button", { name: "一覧・CSV" }).click();
   await page.waitForTimeout(500);
   await page.getByRole("button", { name: "取り消す" }).first().click();
   await page.waitForTimeout(400);
-  check("一覧の状態変更が失敗すると、画面の中にエラーが出る（alert は出ない）", await page.getByText(/権限|できません|失敗|エラー/).count() >= 1 && dialogs === 0, `dialogs=${dialogs}`);
+  check("一覧の状態変更が失敗すると、画面の中にポップアップが出る（ブラウザの alert は出ない）", await page.getByRole("alertdialog").getByText(/権限|できません|失敗|エラー/).count() >= 1 && dialogs === 0, `dialogs=${dialogs}`);
   await ctx.close();
 }
 {
@@ -1984,6 +2001,7 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   };
   const ghost = page.getByTestId("move-ghost");
   const dlg = page.getByRole("dialog");
+  await page.locator('[data-item="4"][data-movable]').waitFor({ timeout: 5000 }).catch(() => {});
   check("動かせるのは、予定・確定の予約（定期レッスンの回・一般貸出・単発の通常レッスン・メンテナンスなど）。実施済みの回は動かせない",
     await page.locator('[data-item="4"][data-movable]').count() === 1 && await page.locator('[data-item="5"][data-movable]').count() === 0
     && await page.locator('[data-item="6"][data-movable]').count() === 1 && await page.locator('[data-item="1"][data-movable]').count() === 1);
@@ -2059,7 +2077,22 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   check("赤い場所に置いても確認が出て、「サーバーが最終の判定をします」と書いてある", ((await page.getByTestId("move-confirm").textContent()) ?? "").includes("サーバーが最終の判定をします"));
   await dlg.getByRole("button", { name: "変更する" }).click();
   await page.waitForTimeout(500);
-  check("サーバーが断ったときは、画面に理由が出る（確認は閉じ、「元に戻す」は出ない）", await dlg.count() === 0 && await page.getByTestId("move-undo").count() === 0 && ((await page.locator("main").textContent()) ?? "").match(/重複|ほかの予約|入っています/) !== null);
+  check("サーバーが断ったときは、確認は閉じ、「元に戻す」は出ない", await dlg.getByRole("button", { name: "変更する" }).count() === 0 && await page.getByTestId("move-undo").count() === 0);
+  const ad = page.getByRole("alertdialog");
+  check("臨時変更を断られたとき：画面の真ん中にポップアップ（alertdialog）が出る。見出しは「臨時変更できませんでした」、理由つき、押すまで消えない", await ad.count() === 1 && ((await ad.getByRole("heading").textContent()) ?? "") === "臨時変更できませんでした" && ((await ad.textContent()) ?? "").includes("定期レッスンがすでに2件") && ((await ad.textContent()) ?? "").includes("×"), (await ad.textContent().catch(() => "")) ?? "");
+  await page.waitForTimeout(1500);
+  check("臨時変更を断られたとき：時間がたっても消えない。後ろの操作は止まる（背景が全面を覆う）", await ad.count() === 1 && await page.getByTestId("fail-backdrop").evaluate((e) => { const r = e.getBoundingClientRect(); return r.width >= innerWidth - 1 && r.height >= innerHeight - 1; }));
+  await ad.getByRole("button", { name: "閉じる" }).click();
+  await page.waitForTimeout(300);
+  check("臨時変更を断られたとき：「閉じる」で消える", await ad.count() === 0);
+  // Esc でも閉じられる
+  await drag(c4, { x: c4.x + 75 * PXM, y: await rowY(1) });
+  await dlg.getByRole("button", { name: "変更する" }).click();
+  await page.waitForTimeout(500);
+  check("もう一度断られると、また出る", await ad.count() === 1);
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(300);
+  check("Esc でも閉じられる", await ad.count() === 0);
   await ctx.close();
 }
 {
@@ -2106,6 +2139,7 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   };
   const dlg = page.getByRole("dialog");
   const ghost = page.getByTestId("move-ghost");
+  await page.locator('[data-item="4"][data-movable]').waitFor({ timeout: 5000 }).catch(() => {});
   check("動かせるのは、予定・確定の予約すべて（一般貸出・単発の通常レッスン・メンテナンス・定期レッスンの回）。実施済みは動かせない",
     await page.locator('[data-item][data-movable]').count() === 6 && await page.locator('[data-item="5"][data-movable]').count() === 0);
 
@@ -2161,8 +2195,15 @@ const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { if (buf[i] !== 0x
   check("置いても確認は出る（サーバーが最終の判定をする）", await page.getByTestId("move-confirm").count() === 1);
   await dlg.getByRole("button", { name: "変更する" }).click();
   await page.waitForTimeout(500);
-  check("サーバーが重なりで弾いたときは、理由が画面に出て、「元に戻す」は出ない（予約は動かない）", calls.length === n0 + 1 && await dlg.count() === 0 && await page.getByTestId("move-undo").count() === 0
-    && ((await page.locator("main").textContent()) ?? "").match(/重複|ほかの予約|入っています/) !== null);
+  check("サーバーが重なりで弾いたときは、「元に戻す」は出ない（予約は動かない）", calls.length === n0 + 1 && await page.getByTestId("move-undo").count() === 0);
+  const ad = page.getByRole("alertdialog");
+  check("ドラッグ移動を断られたとき：画面の真ん中にポップアップ（alertdialog）が出る。見出しは「移動できませんでした」、理由つき、押すまで消えない", await ad.count() === 1 && ((await ad.getByRole("heading").textContent()) ?? "") === "移動できませんでした" && ((await ad.textContent()) ?? "").includes("定期レッスンがすでに2件") && ((await ad.textContent()) ?? "").includes("×"), (await ad.textContent().catch(() => "")) ?? "");
+  await page.waitForTimeout(1500);
+  check("ドラッグ移動を断られたとき：時間がたっても消えない。後ろの操作は止まる（背景が全面を覆う）", await ad.count() === 1 && await page.getByTestId("fail-backdrop").evaluate((e) => { const r = e.getBoundingClientRect(); return r.width >= innerWidth - 1 && r.height >= innerHeight - 1; }));
+  await ad.getByRole("button", { name: "閉じる" }).click();
+  await page.waitForTimeout(300);
+  check("ドラッグ移動を断られたとき：「閉じる」で消える", await ad.count() === 0);
+
   await ctx.close();
 }
 {

@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { fmtDate, fromISO, toISO } from "@/lib/date";
@@ -131,13 +132,13 @@ function VisitForm({ date, minute, visit, staff, stay: initStay, onSwitch, onClo
       note: note.trim() || null, staff: who.trim() || null };
     const { error } = visit ? await supabase.from("visits").update(body).eq("id", visit.id) : await supabase.from("visits").insert(body);
     setBusy(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("保存", error);
     onSaved();
   }
   async function remove() {
     if (!visit || !confirm(`${visit.name} さんの来店予定を削除しますか？`)) return;
     const { error } = await supabase.from("visits").update({ deleted_at: new Date().toISOString() }).eq("id", visit.id);
-    if (error) return setError(explain(error));
+    if (error) return fail("削除", error);
     onSaved();
   }
 
@@ -211,13 +212,13 @@ export function AbsenceSheet({ date, absence, teachers, from, onSwitch, onClose,
     const body = { staff_name: staff.trim(), start_at: toISO(d, start), end_at: toISO(d, end), reason: reason.trim() || null };
     const { error } = absence ? await supabase.from("absences").update(body).eq("id", absence.id) : await supabase.from("absences").insert(body);
     setBusy(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("保存", error);
     onSaved();
   }
   async function remove() {
     if (!absence || !confirm(`${absence.staff_name} さんの不在を削除しますか？`)) return;
     const { error } = await supabase.from("absences").update({ deleted_at: new Date().toISOString() }).eq("id", absence.id);
-    if (error) return setError(explain(error));
+    if (error) return fail("削除", error);
     onSaved();
   }
 

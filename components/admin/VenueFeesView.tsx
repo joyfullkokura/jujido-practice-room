@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { nowJST } from "@/lib/date";
@@ -43,7 +44,7 @@ export default function VenueFeesView({ initialMonth }: { initialMonth?: string 
   async function patch(b: BillRow, p: Partial<Pick<BillRow, "status" | "paid_on" | "venue_fee" | "monthly_fee" | "venue_rate" | "note">>) {
     setError("");
     const { error } = await supabase.from("lesson_bills").update(p).eq("id", b.id);
-    if (error) return setError(explain(error));
+    if (error) return fail("保存", error);
     setBills((xs) => xs.map((x) => (x.id === b.id ? { ...x, ...p } : x)));
   }
   const setStatus = (b: BillRow, status: BillRow["status"]) => patch(b, { status, paid_on: status === "paid" ? nowJST().date : null });
@@ -51,7 +52,7 @@ export default function VenueFeesView({ initialMonth }: { initialMonth?: string 
     const targets = bills.filter((b) => b.status === "unpaid");
     if (!targets.length || !confirm(`${month.replace("-", "年")}月の未収 ${targets.length}件（${yen(sum.unpaid)}）をすべて入金済みにしますか？`)) return;
     const { error } = await supabase.from("lesson_bills").update({ status: "paid", paid_on: nowJST().date }).in("id", targets.map((b) => b.id));
-    if (error) return setError(explain(error));
+    if (error) return fail("入金済みへの変更", error);
     load();
   }
 

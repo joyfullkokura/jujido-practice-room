@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { fmtDate, toISO } from "@/lib/date";
@@ -33,7 +34,7 @@ export default function MoveSessionSheet({ target: t, rooms, onClose, onDone }: 
     setBusy(true);
     const { error } = await supabase.rpc("move_lesson_session", { p_reservation: t.id, p_start: toISO(date, start), p_end: toISO(date, end), p_room: room });
     setBusy(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("臨時変更", error);
     onDone();
   }
   async function back() {
@@ -41,7 +42,7 @@ export default function MoveSessionSheet({ target: t, rooms, onClose, onDone }: 
     setBusy(true);
     const { error } = await supabase.rpc("unmove_lesson_session", { p_reservation: t.id });
     setBusy(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("元に戻す", error);
     onDone();
   }
 

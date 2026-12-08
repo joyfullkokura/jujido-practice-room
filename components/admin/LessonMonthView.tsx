@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { WEEKDAYS, dayNum, fromISO, monthNum, nowJST, weekday } from "@/lib/date";
@@ -67,7 +68,7 @@ export default function LessonMonthView({ lessons, rooms, initialMonth, onChange
     const { data, error } = await supabase.rpc("confirm_lesson_months", {
       p_month: `${month}-01`, p_items: targets.map(({ l, ss }) => ({ lesson: l.id, days: checkedOf(l, ss) })) });
     setBusy(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("確定", error);
     setResults(data as Result[]);
     await load();
     onChanged();

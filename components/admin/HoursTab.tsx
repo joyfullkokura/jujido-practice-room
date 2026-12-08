@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { WEEKDAYS } from "@/lib/date";
@@ -34,7 +35,7 @@ export default function HoursTab() {
     for (const r of rows) {
       const { error } = await supabase.from("business_hours")
         .update({ open_time: toTime(r.open), close_time: toTime(r.close), is_closed: r.closed }).eq("weekday", r.weekday);
-      if (error) { setSaving(false); return setError(explain(error)); }
+      if (error) { setSaving(false); return fail("保存", error); }
     }
     setSaving(false);
     setInfo("保存しました。予約画面にすぐ反映されます（すでに入っている予約はそのままです）。");

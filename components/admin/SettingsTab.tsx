@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { explain, fetchWindow, type RoomRow } from "@/lib/admin";
@@ -77,7 +78,7 @@ function WindowSettings() {
     setError(""); setInfo("");
     if (w.close <= w.open) return setError("終了は開始より後にしてください。");
     const { error } = await supabase.from("shop_settings").update({ analysis_open: t(w.open), analysis_close: t(w.close) }).eq("id", 1);
-    if (error) return setError(explain(error));
+    if (error) return fail("保存", error);
     setInfo("保存しました。ダッシュボードの稼働率と予約表の時間帯に使われます。");
   }
 

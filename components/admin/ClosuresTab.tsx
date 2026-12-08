@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { addDays, fmtDate, fromISO, nowJST, toISO } from "@/lib/date";
@@ -40,7 +41,7 @@ export default function ClosuresTab({ rooms }: { rooms: RoomRow[] }) {
     setSaving(true);
     const { error } = await supabase.from("closures").insert({ room_id: room === "all" ? null : room, start_at, end_at, reason: reason.trim() || null });
     setSaving(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("登録", error);
     // すでに入っている予約は自動でキャンセルしない。件数だけ知らせる
     let q = supabase.from("reservations").select("id", { count: "exact", head: true })
       .eq("status", "confirmed").lt("start_at", end_at).gt("end_at", start_at);
@@ -53,7 +54,7 @@ export default function ClosuresTab({ rooms }: { rooms: RoomRow[] }) {
   async function remove(c: Required<ClosureRow>) {
     if (!confirm("この予約不可枠を削除しますか？")) return;
     const { error } = await supabase.from("closures").delete().eq("id", c.id);
-    if (error) return setError(explain(error));
+    if (error) return fail("削除", error);
     load();
   }
 

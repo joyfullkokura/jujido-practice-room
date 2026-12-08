@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { explain, type RoomRow } from "@/lib/admin";
@@ -30,7 +31,7 @@ export default function RoomsTab({ rooms, reload }: { rooms: RoomRow[]; reload: 
     const { error } = editing.id
       ? await supabase.from("rooms").update(body).eq("id", editing.id)
       : await supabase.from("rooms").insert(body);
-    if (error) return setError(explain(error));
+    if (error) return fail("保存", error);
     setEditing(null);
     await reload();
   }
@@ -40,14 +41,14 @@ export default function RoomsTab({ rooms, reload }: { rooms: RoomRow[]; reload: 
     if (!confirm(`「${r.name}」を削除しますか？`)) return;
     const { error } = await supabase.from("rooms").delete().eq("id", r.id);
     if (error?.code === "23503") { setArchiveTarget(r); return setError(explain(error)); }
-    if (error) return setError(explain(error));
+    if (error) return fail("削除", error);
     setEditing(null);
     await reload();
   }
 
   async function archive(r: RoomRow) {
     const { error } = await supabase.from("rooms").update({ is_public: false }).eq("id", r.id);
-    if (error) return setError(explain(error));
+    if (error) return fail("非公開への変更", error);
     setError(""); setArchiveTarget(null); setEditing(null);
     await reload();
   }

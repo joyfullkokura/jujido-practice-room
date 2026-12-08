@@ -32,9 +32,11 @@ export function Badge({ tone = "neutral", children }: { tone?: "neutral" | "acce
   return <span className={`inline-flex h-5 items-center rounded-xs border px-1.5 text-[11px] font-semibold ${t}`}>{children}</span>;
 }
 
-export function Notice({ tone = "error", children }: { tone?: "error" | "info"; children: React.ReactNode }) {
+export function Notice({ tone = "error", children }: { tone?: "error" | "info" | "warn"; children: React.ReactNode }) {
   return tone === "error"
     ? <p role="alert" ref={(el) => { el?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }} className="border-l-2 border-red-600 bg-red-50 px-3 py-2 text-sm text-red-800">{children}</p>
+    : tone === "warn"
+    ? <p role="status" className="border-l-2 border-amber-500 bg-amber-50 px-3 py-2 text-sm text-amber-900">{children}</p>
     : <p className="border-l-2 border-accent bg-accent-soft px-3 py-2 text-sm text-neutral-800">{children}</p>;
 }
 

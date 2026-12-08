@@ -1,4 +1,5 @@
 "use client";
+import { FailHost } from "@/components/FailDialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
@@ -116,6 +117,7 @@ function AdminShell({ email }: { email: string }) {
 
   return (
     <div className="min-h-dvh bg-white">
+      <FailHost />
       <header ref={headerRef} className="sticky top-0 z-30 border-b border-neutral-200 bg-white print:hidden">
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 pt-3 md:px-8">
           <div className="mr-auto min-w-0">

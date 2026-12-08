@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { addDays, fmtDate, fromISO, nowJST, toISO } from "@/lib/date";
@@ -152,7 +153,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
       ? await supabase.from("reservations").insert({ ...body, source: "admin" })
       : await supabase.from("reservations").update(body).eq("id", d.id!);
     setSaving(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("保存", error);
     onSaved(d.date);
   }
 
@@ -164,7 +165,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
       p_room_id: d.room_id, p_first: d.date, p_start_min: d.start, p_end_min: d.end, p_every_days: repeat, p_until: until,
       p_fields: fields(), p_dry_run: dry });
     setSaving(false);
-    if (error) return setError(explain(error));
+    if (error) return fail("繰り返しの確認", error);
     if (dry) setPlan(data as SeriesRow[]);
     else { setPlan(null); setDone(data as SeriesRow[]); }
   }
@@ -172,7 +173,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
   async function quick(patch: Record<string, unknown>, ask: string) {
     if (!confirm(ask)) return;
     const { error } = await supabase.from("reservations").update(patch).eq("id", d.id!);
-    if (error) return setError(explain(error));
+    if (error) return fail("変更", error);
     onSaved(d.date);
   }
 
@@ -183,7 +184,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
     if (!confirm(`この定期レッスンの今日以降の予約 ${count ?? 0}件 をすべて削除しますか？\n（今日より前の予約は残ります）`)) return;
     const { error } = await supabase.from("reservations").update({ deleted_at: new Date().toISOString() })
       .eq("series_id", d.series_id!).is("deleted_at", null).gte("start_at", toISO(today, 0));
-    if (error) return setError(explain(error));
+    if (error) return fail("繰り返しの取り消し", error);
     onSaved(d.date);
   }
 
@@ -370,7 +371,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
 
         <div className="space-y-2">
           {!repeat && warnings.map((w) => <Notice key={w} tone="info">{w}</Notice>)}
-          {parkingOver != null && <Notice tone="info">駐車場が{cfg.parking_limit}台を超えています（最大{parkingOver + d.parking}台）。保存はできます。</Notice>}
+          {parkingOver != null && <Notice tone="warn">駐車場が{cfg.parking_limit}台を超えています（最大{parkingOver + d.parking}台）。保存はできます。</Notice>}
           {!repeat && conflicts.length > 0 && (
             <Notice>重複：{conflicts.map((o) => `${describe(o).time} ${o.name}`).join("、")}</Notice>
           )}

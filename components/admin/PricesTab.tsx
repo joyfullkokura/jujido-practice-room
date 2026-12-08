@@ -1,4 +1,5 @@
 "use client";
+import { fail } from "@/components/FailDialog";
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { explain, fetchHallExtras, yen, type HallExtra, type PriceSettings } from "@/lib/admin";
@@ -30,14 +31,14 @@ export default function PricesTab() {
       base_per_hour: Math.max(0, Math.round(s.base_per_hour)), add_per_person: Math.max(0, Math.round(s.add_per_person)),
       hall_per_hour: Math.max(0, Math.round(s.hall_per_hour)), tax_rate: Math.min(100, Math.max(0, Math.round(s.tax_rate))),
       public_charge: s.public_charge }).eq("id", 1);
-    if (error) return setError(explain(error));
+    if (error) return fail("料金の保存", error);
     setInfo("保存しました。これから保存する予約に使われます（すでに入っている予約の料金は変わりません）。");
   }
 
   async function saveExtra(x: HallExtra) {
     setError(""); setInfo("");
     const { error } = await supabase.from("hall_extras").update({ name: x.name.trim(), price: Math.max(0, Math.round(x.price)), unit: x.unit, active: x.active, sort_order: x.sort_order }).eq("id", x.id);
-    if (error) return setError(explain(error));
+    if (error) return fail("保存", error);
     setInfo(`「${x.name}」を保存しました。`);
     load();
   }
@@ -45,13 +46,13 @@ export default function PricesTab() {
     const name = prompt("追加する楽器・設備の名前");
     if (!name?.trim()) return;
     const { error } = await supabase.from("hall_extras").insert({ name: name.trim(), price: 0, unit: "hour", sort_order: (extras.at(-1)?.sort_order ?? 0) + 1 });
-    if (error) return setError(error.code === "23505" ? "同じ名前の楽器がすでにあります。" : explain(error));
+    if (error) return fail("追加", error, error.code === "23505" ? "同じ名前の楽器がすでにあります。" : undefined);
     load();
   }
   async function removeExtra(x: HallExtra) {
     if (!confirm(`「${x.name}」を削除しますか？\n（過去の予約に記録された名前は残ります。一時的に止めるなら「使う」のチェックを外してください）`)) return;
     const { error } = await supabase.from("hall_extras").delete().eq("id", x.id);
-    if (error) return setError(explain(error));
+    if (error) return fail("削除", error);
     load();
   }
   const edit = (id: number, p: Partial<HallExtra>) => setExtras((xs) => xs.map((x) => (x.id === id ? { ...x, ...p } : x)));
