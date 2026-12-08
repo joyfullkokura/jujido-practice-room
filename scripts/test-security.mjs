@@ -916,8 +916,9 @@ if (!has004) {
           await confirmM(M, [{ lesson: lessonP, days: psM.slice(1).map((x) => x.day) }]);
           r = await mk(qOpts, true, 42);
           const dayOk = (day) => (r.data ?? []).find((x) => x.day === day)?.ok;
-          check("開放した日は駐車場の台数に数えない：その日だけ登録でき、ほかの日は上限を超える",
-            !r.error && dayOk(psM[0].day) === true && psM.slice(1).every((x) => dayOk(x.day) === false), (r.data ?? []).map((x) => `${x.day.slice(5)}:${x.ok ? "○" : "×"}`).join(" "));
+          const warnOf = (day) => (r.data ?? []).find((x) => x.day === day)?.reason ?? "";
+          check("開放した日は駐車場の台数に数えない：その日だけ警告が出ず、ほかの日は上限を超える警告が出る（どの日も登録できる）",
+            !r.error && dayOk(psM[0].day) === true && warnOf(psM[0].day) === "" && psM.slice(1).every((x) => dayOk(x.day) === true && warnOf(x.day).startsWith("駐車場が")), (r.data ?? []).map((x) => `${x.day.slice(5)}:${x.ok ? "○" : "×"}${x.reason ? "!" : ""}`).join(" "));
           r = await confirmM(M, [{ lesson: lessonP, days: psM.map((x) => x.day) }]);
           check("開放した日を✓に戻せる（ほかに台数を使う定期がなければ）", !r.error && r.data?.[0]?.failures?.length === 0, desc(r));
         }
@@ -934,8 +935,8 @@ if (!has004) {
           && jd(mv0.moved_from) === d0 && hmOf(mv0.moved_from) === "14:00" && mv0.moved_from_room === ROOM, JSON.stringify(mv0));
         r = await sb.rpc("create_reservation", { p_room_id: ROOM, p_start_at: at("14:00", d0), p_end_at: at("15:00", d0), p_name: "__TEST__" });
         check("元の枠は空いて、一般の予約が入る（一般貸出に開放）", !r.error, desc(r));
-        r = await a.rpc("move_lesson_session", mvArgs(row1, nextDay(d0), "09:30", "10:30"));
-        check("移した先がほかの予約と重なる変更は拒否 (23P01)", r.error?.code === "23P01", desc(r));
+        r = await a.rpc("move_lesson_session", mvArgs(row1, d0, "14:00", "15:00"));
+        check("移した先が、ほかの予約（一般の予約）と重なる変更は拒否 (23P01)", r.error?.code === "23P01", desc(r));
         r = await a.rpc("unmove_lesson_session", { p_reservation: row0.id });
         check("元の枠が埋まっていると、元に戻せない (23P01)", r.error?.code === "23P01", desc(r));
         r = await confirmM(M, [{ lesson: lessonY, days: [] }]);
@@ -1279,16 +1280,16 @@ if (!has004) {
         check("単発の通常レッスン（定期ではない）も、定期レッスンの時間には入れられない (23P01)", bad(r), desc(r));
         r = await rent("10:30", "10:45", { category: "maint", payment: "free" });
         check("メンテナンスも、定期レッスンの時間には入れられない (23P01)", bad(r), desc(r));
-        r = await sb.rpc("create_reservation", { p_room_id: ROOM, p_start_at: at("10:30", d27), p_end_at: at("10:45", d27), p_name: "__TEST__" });
+        r = await sb.rpc("create_reservation", { p_room_id: ROOM, p_start_at: at("10:30", d27), p_end_at: at("11:00", d27), p_name: "__TEST__" });
         check("一般の予約画面からも、定期レッスンが1件でも入っている時間は予約できない (23P01)", bad(r), desc(r));
         r = await sb.from("booked_slots").select("*").eq("room_id", ROOM).eq("start_at", at("10:00", d27));
         check("一般の人には、重なった2件が時間帯だけ見える（名前などは出ない）", (r.data?.length ?? 0) >= 1 && Object.keys(r.data[0]).sort().join(",") === "end_at,is_maint,room_id,start_at", desc(r));
-        r = await rent("12:00", "13:00");
+        r = await rent("19:00", "20:00");
         const rentId = r.data?.[0]?.id;
         check("定期レッスンのない時間には、一般貸出が入る", !!rentId, desc(r));
-        r = await mk27("__T_O5__", "12:00", "13:00", {}, true);
+        r = await mk27("__T_O5__", "19:00", "20:00", {}, true);
         check("一般貸出がある時間には、定期レッスンを入れられない（確認：重複）", day27(r)?.ok === false && (day27(r)?.reason ?? "").startsWith("重複"), desc(r));
-        r = await mk27("__T_O5__", "12:30", "13:30", {}, true);
+        r = await mk27("__T_O5__", "19:30", "20:30", {}, true);
         check("一般貸出に一部だけ重なる時間も、入れられない", day27(r)?.ok === false && (day27(r)?.reason ?? "").startsWith("重複"), desc(r));
 
         // 臨時変更（移動）・元に戻す・取り消しからの復帰
@@ -1301,7 +1302,7 @@ if (!has004) {
         check("臨時変更：すでに2件ある時間（10:00〜11:00）へ移すと拒否 (23P01)", bad(r), desc(r));
         r = await mv27(row6, "10:30", "11:30");
         check("臨時変更：ずれて3件目になる時間（10:30〜11:30）へ移すのも拒否 (23P01)", bad(r), desc(r));
-        r = await mv27(row6, "12:00", "13:00");
+        r = await mv27(row6, "19:00", "20:00");
         check("臨時変更：一般貸出がある時間へ移すのは拒否 (23P01)", bad(r), desc(r));
         r = await mv27(row6, "15:00", "16:00");
         check("臨時変更：空いている時間（15:00〜16:00）へは移せる", !r.error, desc(r));
