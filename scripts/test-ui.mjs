@@ -756,6 +756,7 @@ async function trackPoint(page, room, time) {
   await page.waitForTimeout(400);
   const plan2 = (await page.getByTestId("lesson-plan").textContent().catch(() => "")) ?? "";
   check("駐車場が上限を超える日が、警告の文（駐車場が9台を超えています（最大◯台））で出る", plan2.includes("駐車場が9台を超えています（最大10台）"), plan2.slice(0, 120));
+  check("作れない日（重複）には、理由と「定期レッスンがすでに2件…」の説明が出る", plan2.includes("重複：16:00〜17:00") && plan2.includes("定期レッスンがすでに2件"), plan2.slice(0, 200));
   check("警告は「注意（登録はできます）」の一覧に出て、「作れない」には数えない", await dlg.getByTestId("plan-warn").count() === 1 && !plan2.includes("作れない 3件"));
   check("上限を超える日があっても「登録する」ボタンは押せる", await dlg.getByRole("button", { name: /仮押さえして登録する/ }).isEnabled());
   await closeSheet(page);
@@ -2558,6 +2559,9 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   const rowY = async (room) => { const b = await page.locator(`[data-track="${room}"]`).boundingBox(); return b.y + b.height / 2; };
   const a = page.locator('[data-item="4"]'), b = page.locator(`[data-item="${two.id}"]`);
   check("重なっている2件が、上の段（0）と下の段（1）に分かれる", (await a.getAttribute("data-lane")) !== null && (await b.getAttribute("data-lane")) !== null && (await a.getAttribute("data-lane")) !== (await b.getAttribute("data-lane")));
+  const lay = await page.evaluate(() => [...document.querySelectorAll("[data-lane]")].map((e) => { const r = e.getBoundingClientRect(), t = e.querySelector("span").getBoundingClientRect(); return { lane: e.dataset.lane, top: t.top - r.top, bottom: t.bottom - r.top, bg: getComputedStyle(e).backgroundColor }; }));
+  check("上の段の文字は上半分（0〜24px）、下の段の文字は下半分（24px〜）に収まり、文字が切れない。どちらも塗りつぶし", lay.length >= 2 && lay.filter((x) => x.lane === "0").every((x) => x.bottom <= 24) && lay.filter((x) => x.lane === "1").every((x) => x.top >= 25 && x.bottom <= 48) && lay.every((x) => x.bg !== "rgba(0, 0, 0, 0)"), JSON.stringify(lay));
+  await page.screenshot({ path: "screenshots/stack-ui.png" });
   check("重なっていない予約は、ふだんの高さ（段の印がない）", (await page.locator('[data-item="6"]').getAttribute("data-lane")) === null);
   const clipA = await a.evaluate((el) => el.style.clipPath), clipB = await b.evaluate((el) => el.style.clipPath);
   check("重なっている時間だけ半分の高さになる（clip-path）", clipA.startsWith("polygon(") && clipB.startsWith("polygon("));

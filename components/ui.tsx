@@ -34,7 +34,7 @@ export function Badge({ tone = "neutral", children }: { tone?: "neutral" | "acce
 
 export function Notice({ tone = "error", children }: { tone?: "error" | "info"; children: React.ReactNode }) {
   return tone === "error"
-    ? <p role="alert" className="border-l-2 border-red-600 bg-red-50 px-3 py-2 text-sm text-red-800">{children}</p>
+    ? <p role="alert" ref={(el) => { el?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }} className="border-l-2 border-red-600 bg-red-50 px-3 py-2 text-sm text-red-800">{children}</p>
     : <p className="border-l-2 border-accent bg-accent-soft px-3 py-2 text-sm text-neutral-800">{children}</p>;
 }
 

@@ -119,7 +119,7 @@ export const yen = (n: number) => `¥${Math.round(n).toLocaleString("ja-JP")}`;
 export function explain(error: { code?: string; message: string } | null): string {
   if (!error) return "";
   switch (error.code) {
-    case "23P01": return "その時間はほかの予約と重なっています。";
+    case "23P01": return "その時間には入れられません。ほかの予約と重なっているか、定期レッスンがすでに2件入っています（定期レッスンは、同じ部屋・同じ時間に2件まで。定期レッスンと、一般貸出などの予約は、重ねられません）。";
     case "PK001": return error.message || "駐車場の上限を超えます。";
     case "23503": return "この部屋には予約が残っているため削除できません。代わりに「非公開」にしてください。";
     case "23514": return "入力内容を確認してください（文字数・時刻の単位など）。";

@@ -346,15 +346,16 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
                     style={{
                       left: (l - open) * PX + 1, width: (r - l) * PX - 2,
                       borderColor: it.color,
-                      background: it.tentative ? "#fff" : tint(it.color, 0.2),
-                      outline: it.tentative ? `1px dashed ${it.color}` : undefined, outlineOffset: -1,
+                      background: st ? tint(it.color, it.tentative ? 0.12 : 0.22) : it.tentative ? "#fff" : tint(it.color, 0.2),
+                      outline: it.tentative && !st ? `1px dashed ${it.color}` : undefined, outlineOffset: -1,
                       color: it.tentative ? "#525252" : "#171717",
                       clipPath: clip,
+                      ...(st ? { display: "flex", flexDirection: "column", justifyContent: "flex-start", alignItems: "flex-start" } : {}),
                     }}>
                     {/* 横スクロールでブロックの左端が部屋名の下に隠れても、文字は部屋名のすぐ右に残す */}
                     {st ? (
-                      <span className="sticky inline-block max-w-full align-top" style={{ left: "calc(var(--tl-label) + 6px)", paddingTop: st.lane === 1 ? 26 : 4 }}>
-                        <span className="block truncate font-semibold tabular-nums">{fmtMin(it.start)}-{fmtMin(it.end)}{it.tentative ? " 仮" : ""} {it.title}</span>
+                      <span className="sticky block w-fit max-w-full" style={{ left: "calc(var(--tl-label) + 6px)", marginTop: st.lane === 1 ? 28 : 3 }}>
+                        <span className="block truncate font-semibold" style={{ lineHeight: "16px" }}>{it.tentative ? "仮 " : ""}{it.title} <span className="font-normal tabular-nums text-neutral-600">{fmtMin(it.start)}</span></span>
                       </span>
                     ) : (
                     <span className="sticky inline-block max-w-full align-top" style={{ left: "calc(var(--tl-label) + 6px)" }}>

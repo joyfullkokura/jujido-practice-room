@@ -1,0 +1,13 @@
+import { chromium } from "playwright";
+import { openAdmin, RESERVATIONS, R } from "./mock-admin.mjs";
+const url = process.argv[2] ?? "http://localhost:3000";
+const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 2, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+const page = await ctx.newPage(); await page.clock.setFixedTime(new Date("2026-11-27T09:00:00+09:00"));
+const L = (room, s, e, name, o = {}) => R(room, s, e, name, { category: "lesson", payment: "free", status: "tentative", lesson_id: 1, parking: 2, teacher: "高山", course: "ピアノ", ...o });
+await openAdmin(page, url, { reservations: [...RESERVATIONS, L(2, "16:00", "17:00", "同時A"), L(2, "16:00", "17:00", "同時B", { lesson_id: 2 }), L(4, "13:00", "14:00", "ずれA"), L(4, "13:30", "14:30", "ずれB", { lesson_id: 2 })] });
+await page.waitForTimeout(800);
+const info = await page.evaluate(() => [...document.querySelectorAll("[data-item]")].map((e) => [e.dataset.item, e.dataset.lane, e.style.clipPath.slice(0, 60)]));
+console.log(JSON.stringify(info));
+await page.screenshot({ path: "screenshots/stack.png", clip: { x: 170, y: 440, width: 800, height: 260 } });
+console.log(await page.evaluate(() => [...document.querySelectorAll("[data-lane]")].slice(0,2).map((e) => { const r = e.getBoundingClientRect(); const s = e.querySelector("span"); const q = s.getBoundingClientRect(); return { top: r.top, h: r.height, spanTop: q.top - r.top, mt: getComputedStyle(s).marginTop, cls: s.className, html: e.innerHTML.slice(0, 300) }; })));
+await b.close();

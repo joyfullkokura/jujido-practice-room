@@ -27,7 +27,7 @@ export function stackItems(items: { id: number; start: number; end: number }[]):
  * w, h は、予約ブロックの幅・高さ（px）。ranges は、ブロックの左端からの範囲（px）
  */
 export function stackClip(lane: 0 | 1, ranges: [number, number][], w: number, h: number): string {
-  const half = h / 2;
+  const half = h / 2, gap = 1;   // 上下の段のあいだに、2px のすき間（上の段は half-1 まで、下の段は half+1 から）
   const rs = ranges.map(([a, b]): [number, number] => [Math.max(0, Math.min(w, a)), Math.max(0, Math.min(w, b))]).filter(([a, b]) => b > a);
   const f = (n: number) => `${Math.round(n * 100) / 100}px`;
   const pts: [number, number][] = [];
@@ -35,13 +35,13 @@ export function stackClip(lane: 0 | 1, ranges: [number, number][], w: number, h:
     // 上の段：上の辺はそのまま、下の辺が、重なっている時間だけ半分の高さ
     pts.push([0, 0], [w, 0]);
     const bottom: [number, number][] = [[0, h]];
-    for (const [a, b] of rs) bottom.push([a, h], [a, half], [b, half], [b, h]);
+    for (const [a, b] of rs) bottom.push([a, h], [a, half - gap], [b, half - gap], [b, h]);
     bottom.push([w, h]);
     pts.push(...bottom.reverse());
   } else {
     // 下の段：下の辺はそのまま、上の辺が、重なっている時間だけ半分の高さ
     pts.push([0, 0]);
-    for (const [a, b] of rs) pts.push([a, 0], [a, half], [b, half], [b, 0]);
+    for (const [a, b] of rs) pts.push([a, 0], [a, half + gap], [b, half + gap], [b, 0]);
     pts.push([w, 0], [w, h], [0, h]);
   }
   return `polygon(${pts.map(([x, y]) => `${f(x)} ${f(y)}`).join(", ")})`;

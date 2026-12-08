@@ -204,6 +204,7 @@ function LessonSheet({ form: initial, rooms, onClose, onDone, onVenueFees }: { f
           <h2 className="text-xl font-bold">定期レッスンを登録しました</h2>
           <p className="text-sm tabular-nums">仮押さえ {done.length - ng.length}件{ng.length > 0 && <span className="text-red-700">　作れなかった日 {ng.length}件</span>}</p>
           {ng.length > 0 && <SkipList rows={ng} />}
+          {done.some((r) => r.ok && r.reason) && <WarnList rows={done.filter((r) => r.ok && r.reason)} />}
           <Button variant="primary" className="w-full md:w-auto" onClick={onDone}>閉じる</Button>
         </div>
       </BottomSheet>
@@ -324,7 +325,7 @@ function SkipList({ rows }: { rows: PlanRow[] }) {
   return (
     <ul className="divide-y divide-neutral-200 border-y border-neutral-200 text-sm" aria-label="作れない日">
       {rows.map((r) => (
-        <li key={r.day} className="flex gap-3 py-1.5"><span className="w-28 shrink-0 tabular-nums">{fmtDate(r.day)}</span><span className="text-neutral-600">{r.reason}</span></li>
+        <li key={r.day} className="flex gap-3 py-1.5"><span className="w-28 shrink-0 tabular-nums">{fmtDate(r.day)}</span><span className="text-neutral-600">{r.reason}{(r.reason ?? "").startsWith("重複") && <span className="block text-xs text-neutral-500">この時間には、定期レッスンがすでに2件、または定期レッスン以外の予約が入っています（定期レッスンは同じ部屋・同じ時間に2件まで）</span>}</span></li>
       ))}
     </ul>
   );
