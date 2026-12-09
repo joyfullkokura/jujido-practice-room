@@ -8,6 +8,8 @@ import { fmtDate, fromISO, toISO } from "@/lib/date";
 import { fmtLen, fmtMin, type Room, type Selection } from "@/lib/types";
 import { STEP, endOptions, maxEnd, moveStart, startOptions, type Busy } from "@/lib/slots";
 import BottomSheet from "@/components/BottomSheet";
+import RoomCard from "@/components/RoomCard";
+import TimeSlider from "@/components/TimeSlider";
 import { PARKING_BUSY_MSG, PARKING_LINE_MSG, touchesBusy, type Span } from "@/lib/publicLesson";
 
 type Props = {
@@ -115,8 +117,30 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
     else setError("予約できませんでした。通信状況を確認して、もう一度お試しください。");
   }
 
+  // 料金（税込）・1人あたり・予約ボタンは、シートの下に固定（スクロールしても見える）。ボタンは、フォームの外にあるので form 属性でつなぐ
+  const pp = price != null && !room.is_hall ? perPerson(price, people) : null;
+  const bar = done ? undefined : (
+    <div className="shrink-0 border-t border-neutral-200 bg-white px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]" data-testid="booking-bar">
+      {price != null && (
+        <div className="mb-2 flex items-baseline justify-between gap-3" data-testid="public-price">
+          <span className="text-sm text-neutral-600">料金（税込）</span>
+          <span className="text-xl font-bold tabular-nums">{yen(price)}</span>
+        </div>
+      )}
+      {pp && (
+        <p className="-mt-1 mb-2 text-right text-sm tabular-nums text-neutral-700" data-testid="per-person">
+          1人あたり{pp.exact ? " " : "約 "}<b>{yen(pp.amount)}</b>（税込{pp.exact ? "" : "・端数は切り上げ"}）
+        </p>
+      )}
+      <button type="submit" form="booking-form" disabled={sending}
+        className="h-12 w-full rounded-sm bg-accent text-base font-semibold text-white tabular-nums active:bg-[#2647a8] disabled:opacity-60">
+        {sending ? "予約しています…" : `${fmtMin(start)}〜${fmtMin(end)}（${fmtLen(len)}）で予約する`}
+      </button>
+    </div>
+  );
+
   return (
-    <BottomSheet onClose={onClose} label="予約フォーム">
+    <BottomSheet onClose={onClose} label="予約フォーム" footer={bar}>
       {done ? (
         <div className="relative pt-2">
           {/* 鳥が飛び立つ（約1秒の CSS。動きを減らす設定では止まる）。予約内容は先に出し、鳥は右上に重ねるだけ */}
@@ -179,22 +203,14 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
           </button>
         </div>
       ) : (
-        <form onSubmit={submit} className="pt-1">
-          <div className="flex items-baseline justify-between gap-3">
-            <h2 className="text-xl font-bold tabular-nums">{fmtDate(selection.date)}</h2>
-            <button type="button" onClick={onClose} className="text-sm text-neutral-500">閉じる</button>
-          </div>
-          <p className="mt-1 flex items-center gap-2 text-[15px] text-neutral-700">
-            <i className="size-2 rounded-xs" style={{ background: room.color }} />{room.name}
-            {room.capacity ? <span className="text-sm text-neutral-500">定員 {room.capacity}人</span> : null}
-          </p>
-          {room.instruments && <p className="mt-1 text-sm text-neutral-500">{room.instruments}</p>}
-          {room.description && <p className="mt-1 text-sm text-neutral-500">{room.description}</p>}
+        <form id="booking-form" onSubmit={submit} className="pt-1 pb-4">
+          <RoomCard room={room} date={selection.date} onClose={onClose} onChangeRoom={onClose} />
 
           {/* 時間：リストから直接選ぶ／− ＋ で15分ずつ */}
           <div className="mt-5">
             <span className={labelCls}>時間<span className="ml-2 text-xs font-normal text-neutral-500 tabular-nums">{fmtLen(len)}</span></span>
-            <div className="divide-y divide-neutral-200 rounded-sm border border-neutral-300">
+            <TimeSlider busy={busy} range={range} start={start} end={end} onChange={(st, en) => onChange({ ...selection, start: st, end: en })} />
+            <div className="mt-3 divide-y divide-neutral-200 rounded-sm border border-neutral-300">
               <TimeRow label="開始" value={start} options={starts} onSelect={setStart}
                 onMinus={() => prevS != null && setStart(prevS)} minusOk={prevS != null}
                 onPlus={() => nextS != null && setStart(nextS)} plusOk={nextS != null} />
@@ -218,6 +234,14 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
               この開始時刻なら {fmtMin(maxEnd(busy, start))} まで延ばせます
             </p>
           </div>
+
+          {/* 駐車場の案内は、時間の部分のすぐ下（△の時間に触れているときは、赤の強調のまま） */}
+          {parkingBusy && (
+            <p data-testid="parking-msg" className={`mt-4 border-l-2 px-3 py-2 text-[15px] ${touchesBusy(parkingBusy, start, end)
+              ? "border-red-600 bg-red-50 text-red-800" : "border-neutral-400 bg-neutral-50 text-neutral-700"}`}>
+              {touchesBusy(parkingBusy, start, end) ? PARKING_BUSY_MSG : PARKING_LINE_MSG}
+            </p>
+          )}
 
           <label className="mt-5 block">
             <span className={labelCls}>人数{room.capacity ? <span className="ml-2 text-xs font-normal text-neutral-500">定員 {room.capacity}人</span> : null}</span>
@@ -256,43 +280,16 @@ export default function BookingSheet({ selection, busy, range, room, source, onC
               className={input} placeholder="○○中学校" />
           </label>
 
-          {price != null && (
-            <p className="mt-5 flex items-baseline justify-between border-y border-neutral-200 py-3" data-testid="public-price">
-              <span className="text-sm text-neutral-600">料金（税込）</span>
-              <span className="text-xl font-bold tabular-nums">{yen(price)}</span>
-            </p>
-          )}
-          {price != null && !room.is_hall && (() => {
-            const pp = perPerson(price, people);
-            return pp && (
-              <p className="mt-1.5 text-right text-sm tabular-nums text-neutral-700" data-testid="per-person">
-                1人あたり{pp.exact ? " " : "約 "}<b>{yen(pp.amount)}</b>（税込{pp.exact ? "" : "・端数は切り上げ"}）
-              </p>
-            );
-          })()}
-
-          {parkingBusy && (
-            <p data-testid="parking-msg" className={`mt-4 border-l-2 px-3 py-2 text-[15px] ${touchesBusy(parkingBusy, start, end)
-              ? "border-red-600 bg-red-50 text-red-800" : "border-neutral-400 bg-neutral-50 text-neutral-700"}`}>
-              {touchesBusy(parkingBusy, start, end) ? PARKING_BUSY_MSG : PARKING_LINE_MSG}
-            </p>
-          )}
-
           {onGuide && (
             <p className="mt-4"><button type="button" onClick={onGuide} data-testid="guide-link-sheet" className="text-sm font-semibold text-accent underline underline-offset-4">入口から2階までの行き方を見る</button></p>
           )}
 
-          {error && <p className="mt-4 border-l-2 border-red-600 bg-red-50 px-3 py-2 text-[15px] text-red-800" role="alert">{error}</p>}
+          {error && <p ref={(el) => { el?.scrollIntoView?.({ block: "nearest" }); }} className="mt-4 border-l-2 border-red-600 bg-red-50 px-3 py-2 text-[15px] text-red-800" role="alert">{error}</p>}
 
           {cannotCancel && <div className="mt-4 space-y-2 border-l-2 border-neutral-400 bg-neutral-50 px-3 py-2.5 text-[15px] text-neutral-800" data-testid="no-cancel-notice">
               <p>この予約は、取り消しができません。ご都合が悪くなったときは、お店にご連絡ください。</p>
               {lineHref(LINE_ADD_URL) && <a href={lineHref(LINE_ADD_URL)!} target="_blank" rel="noopener noreferrer" data-testid="no-cancel-line" className="inline-block text-sm font-semibold text-accent underline underline-offset-4">公式LINE 友だち追加</a>}
             </div>}
-
-          <button type="submit" disabled={sending}
-            className="mt-6 h-12 w-full rounded-sm bg-accent text-base font-semibold text-white tabular-nums active:bg-[#2647a8] disabled:opacity-60">
-            {sending ? "予約しています…" : `${fmtMin(start)}〜${fmtMin(end)}（${fmtLen(len)}）で予約する`}
-          </button>
         </form>
       )}
     </BottomSheet>

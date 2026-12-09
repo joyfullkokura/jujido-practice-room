@@ -124,3 +124,24 @@ export function moveStart(busy: Busy[], start: number, prevLen: number) {
   if (max - start < MIN_LEN) return null;
   return { start, end: Math.min(Math.max(start + prevLen, start + MIN_LEN), max) };
 }
+
+/**
+ * 時間の帯（つまみ）の動かせる範囲。選んだ範囲 [start,end] がある「空いている時間帯」の中で、最短30分・最長3時間。
+ * sMin〜sMax＝開始のつまみ（終了は動かさない）、eMin〜eMax＝終了のつまみ（開始は動かさない）。lo〜hi＝空いている時間帯（営業時間内）
+ */
+export function handleBounds(busy: Busy[], start: number, end: number, range: { open: number; close: number }) {
+  const w = windowAt(busy, start) ?? { lo: start, hi: end };
+  const lo = Math.max(w.lo, range.open), hi = Math.min(w.hi, range.close);
+  return { lo, hi, sMin: Math.max(lo, end - MAX_LEN), sMax: end - MIN_LEN, eMin: start + MIN_LEN, eMax: Math.min(hi, start + MAX_LEN) };
+}
+
+/** つまみの帯が見せる範囲：空き（lo〜hi）が span（既定4時間）以下ならその全体、それより長いときは、選んだ範囲の前後に絞る */
+export function axisFor(lo: number, hi: number, start: number, end: number, span = 240): { a: number; z: number } {
+  if (hi - lo <= span) return { a: lo, z: hi };
+  const mid = (start + end) / 2;
+  const a = Math.max(lo, Math.min(Math.round((mid - span / 2) / STEP) * STEP, hi - span));
+  return { a, z: a + span };
+}
+
+/** 位置（0〜1）から15分に吸い付けた時刻 */
+export const snapMin = (a: number, z: number, ratio: number) => Math.round((a + (z - a) * Math.min(1, Math.max(0, ratio))) / STEP) * STEP;

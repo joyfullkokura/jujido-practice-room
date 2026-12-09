@@ -18,7 +18,7 @@ const NOTICES = JSON.parse(process.env.NOTICES ?? JSON.stringify([
   { id: 2, body: "新しい公式LINEができました。ぜひ友だち追加を", link_url: "https://line.me/R/ti/p/@193zuazn", sort_order: 2, active: true }]));
 const b = await chromium.launch();
 for (const [name, vp] of [["pc", { width: 1366, height: 800 }], ["sp", { width: 380, height: 760 }]]) {
-  const ctx = await b.newContext({ viewport: vp, locale: "ja-JP", timezoneId: "Asia/Tokyo", deviceScaleFactor: 2 });
+  const ctx = await b.newContext({ viewport: vp, locale: "ja-JP", timezoneId: "Asia/Tokyo", deviceScaleFactor: 2, ...(name === "sp" ? { isMobile: true, hasTouch: true } : {}) });
   const page = await ctx.newPage(); await page.clock.setFixedTime(new Date(NOW));
   await page.route(/\/rest\/v1\/rpc\/public_lesson_info/, (r) => r.fulfill({ json: INFO }));
   await page.route(/\/rest\/v1\/rpc\/public_config/, (r) => r.fulfill({ json: {} }));

@@ -7,8 +7,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
  * - 一定距離(120px)かスピード(0.5px/ms)を超えたら閉じる。超えなければ元に戻る
  * - 背景クリック・Esc キーでも閉じる
  */
-export default function BottomSheet({ onClose, label, children, wide }: {
+export default function BottomSheet({ onClose, label, children, wide, footer }: {
   onClose: () => void; label: string; children: React.ReactNode;
+  /** スクロールしても、シートの下に固定して見せるもの（料金と予約ボタンなど） */
+  footer?: React.ReactNode;
   /** PC で横に広く（入力項目の多いフォーム用） */
   wide?: boolean;
 }) {
@@ -42,6 +44,7 @@ export default function BottomSheet({ onClose, label, children, wide }: {
     let mode: "idle" | "maybe" | "drag" = "idle";
 
     const onStart = (e: TouchEvent) => {
+      if ((e.target as Element | null)?.closest?.("[data-no-sheet-drag]")) { mode = "idle"; return; }   // つまみ（横に動かす部品）では、シートを下げない
       const onHandle = handleRef.current?.contains(e.target as Node);
       const atTop = (scrollRef.current?.scrollTop ?? 0) <= 0;
       if (!onHandle && !atTop) { mode = "idle"; return; }
@@ -104,6 +107,7 @@ export default function BottomSheet({ onClose, label, children, wide }: {
         <div ref={scrollRef} className="overflow-y-auto overscroll-contain px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
           {children}
         </div>
+        {footer}
       </div>
     </div>
   );

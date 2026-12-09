@@ -109,7 +109,7 @@ async function pubPoint(page, room, time, open = PUB_OPEN) {
   check("帯は、行の中に浮いた角丸（10px）。行の上下に余白がある", look.every((x) => x.r === "10px" && x.h < rowH - 8), JSON.stringify(look[0]));
   const gaps = await page.locator('[data-track="1"] [data-band]').evaluateAll((els) => els.slice(1).map((e, i) => e.getBoundingClientRect().left - els[i].getBoundingClientRect().right));
   check("帯どうしの間に余白（2px）がある", gaps.length > 0 && gaps.every((g) => g >= 1.5), JSON.stringify(gaps));
-  check("色：空きは濃い緑・駐車場なしは黄色・予約不可は薄いグレー（空きが一番濃い）", (() => { const f = look.find((x) => x.k === "free"), w = look.find((x) => x.k === "warn"), x = look.find((x) => x.k === "x"); return f?.bg === "rgb(26, 154, 85)" && w?.bg === "rgb(246, 196, 69)" && x?.bg === "rgb(239, 239, 239)" && f.fg === "rgb(255, 255, 255)"; })(), JSON.stringify(look.map((x) => x.bg)));
+  check("色：空きは濃い緑・駐車場なしは黄色・予約不可は薄いグレー（空きが一番濃い）", (() => { const f = look.find((x) => x.k === "free"), w = look.find((x) => x.k === "warn"), x = look.find((x) => x.k === "x"); return f?.bg === "rgb(31, 163, 92)" && w?.bg === "rgb(246, 196, 69)" && x?.bg === "rgb(239, 239, 239)" && f.fg === "rgb(255, 255, 255)"; })(), JSON.stringify(look.map((x) => x.bg)));
   const text = (await page.locator("[data-timeline]").textContent()) ?? "";
   check("×の帯には、名前・時間・理由の文字を出さない（予約済・メンテナンス・店の都合・受付終了などの文字がない）", !/予約済|メンテナンス|店の都合|受付終了|予約不可/.test(text.replace(/[○△×]/g, "")), text.slice(0, 80));
   check("予約済のブロック（[data-item]）は出さない", await page.locator("[data-item]").count() === 0);
@@ -2551,7 +2551,7 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   const nc = dlg.getByTestId("no-cancel-notice");
   check("選んだ開始時刻（10:00）が、取り消せる期限（開始の2時間前＝8:00）をすでに過ぎているときは、送信ボタンの上に「この予約は、取り消しができません。ご都合が悪くなったときは、お店にご連絡ください。」と公式LINEのリンクが出る",
     ((await nc.textContent()) ?? "").includes("この予約は、取り消しができません。ご都合が悪くなったときは、お店にご連絡ください。") && (await dlg.getByTestId("no-cancel-line").getAttribute("href")) === "https://line.me/R/ti/p/@193zuazn"
-    && (await dlg.getByTestId("no-cancel-line").getAttribute("rel")) === "noopener noreferrer" && (await nc.boundingBox()).y < (await dlg.getByRole("button", { name: /で予約する/ }).boundingBox()).y);
+    && (await dlg.getByTestId("no-cancel-line").getAttribute("rel")) === "noopener noreferrer" && await nc.evaluate((n) => !!(n.compareDocumentPosition(document.querySelector('[data-testid="booking-bar"] button[type=submit]')) & Node.DOCUMENT_POSITION_FOLLOWING)));
   await dlg.getByPlaceholder("十字 太郎").fill("期限 すぎ");
   await dlg.getByRole("button", { name: /で予約する/ }).click();
   await page.waitForTimeout(600);
@@ -2803,24 +2803,22 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   const { ctx, page } = await open({ viewport: { width: 380, height: 800 } }, "/", NOW, LESSON_INFO, (pg) => pg.route(/\/rest\/v1\/rooms/, (r) => r.fulfill({ json: rooms })));
   const nm = (await page.locator('[data-room="1"]').textContent()) ?? "";
   check("部屋名・常設楽器の半角カナは、表示で全角になる（ﾎｰﾙ → ホール、ｸﾞﾗﾝﾄﾞﾋﾟｱﾉ → グランドピアノ）", nm.includes("ホール") && nm.includes("グランドピアノ") && !/[\uFF61-\uFF9F]/.test(nm), nm);
-  // 帯の長さが2時間以内なら中央、2時間を超える帯は、見えている範囲のほぼ中央（帯の外にははみ出さない）
+  // 記号は、帯の長さによらず、いつも帯の中央（長い帯も中央に固定。横スクロールで動かない）。30分未満は記号なし
   const geo = () => page.evaluate(() => [...document.querySelectorAll('[data-track="1"] [data-band]')].map((b) => {
-    const r = b.getBoundingClientRect(), m = b.querySelector("[data-mark]")?.getBoundingClientRect(), box = document.querySelector("[data-timeline]").getBoundingClientRect();
-    const lab = document.querySelector('[data-room="1"] > div:first-child').getBoundingClientRect().right;
-    return { k: b.dataset.band, w: r.width, l: r.left, r: r.right, pos: b.querySelector("[data-mark]")?.dataset.markPos ?? null, mc: m ? (m.left + m.right) / 2 : null, ml: m?.left ?? null, mr: m?.right ?? null, vl: Math.max(r.left, lab), vr: Math.min(r.right, box.right) };
+    const r = b.getBoundingClientRect(), m = b.querySelector("[data-mark]")?.getBoundingClientRect();
+    return { k: b.dataset.band, w: r.width, l: r.left, r: r.right, pos: b.querySelector("[data-mark]")?.dataset.markPos ?? null, mc: m ? (m.left + m.right) / 2 : null, ml: m?.left ?? null, mr: m?.right ?? null };
   }));
   let g = await geo();
-  const med = g.filter((x) => x.w <= 162 && x.pos), lng = g.filter((x) => x.w > 162);
-  check("2時間以内の帯は、記号が帯の中央にある", med.length > 0 && med.every((x) => Math.abs(x.mc - (x.l + x.r) / 2) < 2 && x.pos === "center"), JSON.stringify(med).slice(0, 160));
-  check("2時間を超える帯は、記号が「見えている範囲の中央」に置かれる", lng.length > 0 && lng.every((x) => x.pos === "visible-center" && Math.abs(x.mc - (x.vl + x.vr) / 2) < 14), JSON.stringify(lng).slice(0, 200));
+  check("どの帯も、記号は帯の中央（2時間以内も、2時間を超える長い帯も）", g.filter((x) => x.pos).length > 0 && g.filter((x) => x.pos).every((x) => x.pos === "center" && Math.abs(x.mc - (x.l + x.r) / 2) < 2), JSON.stringify(g).slice(0, 200));
+  check("長い帯（2時間超）がある", g.some((x) => x.w > 162));
+  const rel0 = g.filter((x) => x.pos).map((x) => Math.round(x.mc - x.l));
   for (const sx of [150, 300, 100000]) {
     await page.locator("[data-timeline]").evaluate((el, v) => { el.scrollLeft = v; }, sx);
-    await page.waitForTimeout(250);
+    await page.waitForTimeout(200);
     g = await geo();
-    const inside = g.filter((x) => x.pos).every((x) => x.ml >= x.l - 0.5 && x.mr <= x.r + 0.5);
-    const centered = g.filter((x) => x.pos === "visible-center" && x.vr - x.vl > 40).every((x) => Math.abs(x.mc - (x.vl + x.vr) / 2) < 14 || x.mr >= x.r - 0.5 || x.ml <= x.l + 0.5);
-    check(`横に ${sx === 100000 ? "右端まで" : sx + "px"} スクロールしても、長い帯の記号は見えている範囲のほぼ中央にあり、帯の外にはみ出さない`, inside && centered, JSON.stringify(g.filter((x) => x.pos === "visible-center")).slice(0, 200));
+    check(`横に ${sx === 100000 ? "右端まで" : sx + "px"} スクロールしても、記号は帯の中央のまま動かず、帯の外にはみ出さない`, g.filter((x) => x.pos).map((x) => Math.round(x.mc - x.l)).join() === rel0.join() && g.filter((x) => x.pos).every((x) => x.ml >= x.l - 0.5 && x.mr <= x.r + 0.5));
   }
+  check("見えている範囲に追従するための scroll 監視は、もうない（記号の位置は、スクロールで再計算されない）", !(await page.evaluate(() => !!document.querySelector('[data-mark-pos="visible-center"]'))));
   // 15分のマスは、なぞったときの強調で見せる
   const tr = await pubPoint(page, 1, "14:00");
   await page.mouse.click(tr.x, tr.y);
@@ -2855,6 +2853,165 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   check("土曜は 9:30 開店 → 9:30 から時間軸が始まる（9:00〜9:30 の×はない）。最初の目盛りは 10:00", Number(f2) === 570, String(f2));
   await sat.ctx.close();
   NOTICES = [];
+}
+
+
+// ───────── 一般の画面：15分の縦線（PC だけ）・15分のマスの強調（マウス） ─────────
+{
+  console.log("--- 一般の画面：15分の縦線（PC だけ）・15分のマスの強調");
+  const pc = await open({ viewport: { width: 1366, height: 900 } });
+  const q = pc.page.getByTestId("tl-quarter").first();
+  const st = await q.evaluate((el) => { const c = getComputedStyle(el); return { d: c.display, pe: c.pointerEvents, bi: c.backgroundImage, bs: c.backgroundSize, z: c.zIndex }; });
+  check("PC：15分ごとの縦線が、帯の上に重なって出る（15分＝20px・1時間＝80px）。pointer-events: none", st.d === "block" && st.pe === "none" && st.bs === "20px 100%, 80px 100%", JSON.stringify(st));
+  check("線は、白と黒の薄い半透明（約12〜20%）。15分ごとより、1時間ごとのほうが少し濃い", /rgba\(0, 0, 0, 0\.13\)/.test(st.bi) && /rgba\(255, 255, 255, 0\.15\)/.test(st.bi) && /rgba\(0, 0, 0, 0\.2\)/.test(st.bi) && /rgba\(255, 255, 255, 0\.2\)/.test(st.bi), st.bi.slice(0, 160));
+  check("線は帯の上（帯より前面）にあり、クリック・なぞりを妨げない", await pc.page.evaluate(() => { const o = document.querySelector('[data-testid="tl-quarter"]'), b = o.parentElement.querySelector("[data-band]"); return !!(b.compareDocumentPosition(o) & Node.DOCUMENT_POSITION_FOLLOWING); }));
+  // 空きの帯にマウスを乗せると、15分のマスが強調される（×の帯の上では出ない）
+  const hv = pc.page.getByTestId("tl-hover");
+  const pf = await pubPoint(pc.page, 1, "14:00");
+  await pc.page.mouse.move(pf.x + 20, pf.y);
+  await pc.page.waitForTimeout(150);
+  const hb = await hv.boundingBox().catch(() => null);
+  check("PC：空きの帯にマウスを乗せると、15分のマス（幅20px）が強調される", !!hb && Math.round(hb.width) === 20 && (await hv.evaluate((el) => getComputedStyle(el).pointerEvents)) === "none", JSON.stringify(hb));
+  const px = await pubPoint(pc.page, 1, "11:30");
+  await pc.page.mouse.move(px.x, px.y);
+  await pc.page.waitForTimeout(150);
+  check("×の帯の上では、強調は出ない", await hv.count() === 0);
+  await pc.page.mouse.move(pf.x, pf.y);
+  await pc.page.waitForTimeout(100);
+  await pc.page.mouse.click(pf.x, pf.y);
+  await pc.page.waitForTimeout(400);
+  check("線・強調があっても、クリックで予約フォームが開く", await pc.page.getByRole("dialog").count() === 1);
+  await pc.ctx.close();
+  // スマホ（指）：1時間ごとの線だけ
+  const sp = await open({ viewport: { width: 380, height: 800 }, isMobile: true, hasTouch: true });
+  const ss = await sp.page.getByTestId("tl-quarter").first().evaluate((el) => getComputedStyle(el).display);
+  check("スマホ（指）：15分ごとの線は出ない（1時間ごとの線だけ）", ss === "none" && (await sp.page.locator('[data-track="1"]').evaluate((el) => getComputedStyle(el).backgroundSize)) === "80px 100%", ss);
+  await sp.ctx.close();
+}
+
+
+// ───────── 予約フォーム：部屋のカード・つまみつきの時間の帯・下に固定の料金バー ─────────
+{
+  console.log("--- 予約フォーム：部屋のカード・時間のつまみ・固定バー");
+  const PH = [{ id: 1, room_id: 1, kind: "room", path: "a.jpg", thumb_path: "a_t.jpg", caption: null, sort_order: 1 }];
+  const { ctx, page } = await open({ viewport: { width: 380, height: 760 } }, "/", NOW, LESSON_INFO, (pg) => mockPhotos(pg, PH));
+  const dlg = page.getByRole("dialog");
+  const openAt = async (room, time) => { const p = await pubPoint(page, room, time); await page.mouse.click(p.x, p.y); await page.waitForTimeout(500); };
+  await openAt(1, "13:00");
+  // 1. 部屋のカード
+  const card = dlg.getByTestId("room-card");
+  const ct = (await card.textContent()) ?? "";
+  check("部屋のカード：日付・部屋名・定員・常設楽器が出る（フォームの一番上）", ct.includes("11月27日") && ct.includes("2階 練習室A") && ct.includes("定員 5人") && ct.includes("ドラムセット") && (await card.boundingBox()).y < (await dlg.getByTestId("slider-track").boundingBox()).y);
+  check("部屋の写真が1枚出る（部屋紹介と同じ取得）", await card.getByTestId("room-card-photo").count() === 1 && await card.getByTestId("room-card-placeholder").count() === 0);
+  await dlg.getByTestId("change-room").click();
+  await page.waitForTimeout(450);
+  check("「部屋を変える」を押すと、シートが閉じて予約表に戻る", await page.getByRole("dialog").count() === 0 && await page.locator("[data-track]").count() === 2);
+  await openAt(2, "16:30");
+  check("写真のない部屋は、プレースホルダ（「写真なし」）", await dlg.getByTestId("room-card-placeholder").count() === 1 && await dlg.getByTestId("room-card-photo").count() === 0);
+  await closeSheet(page);
+
+  // 2. つまみ（部屋A 13:00。空き 12:30〜17:15 は4時間より長い）
+  await openAt(1, "13:00");
+  const track = dlg.getByTestId("slider-track");
+  const axis = async () => (await track.getAttribute("data-axis")).split("-").map(Number);
+  const hS = dlg.locator('[data-slider-handle="start"]'), hE = dlg.locator('[data-slider-handle="end"]');
+  const val = async (h) => Number(await h.getAttribute("aria-valuenow"));
+  const selVal = async (label) => Number(await dlg.getByLabel(label).inputValue());
+  check("つまみは2つ（開始・終了）。role=slider・aria-valuenow・aria-valuetext（例：開始 13:00／終了 14:00）", await hS.getAttribute("role") === "slider" && await hE.getAttribute("role") === "slider" && await val(hS) === M("13:00") && await val(hE) === M("14:00")
+    && await hS.getAttribute("aria-valuetext") === "開始 13:00" && await hE.getAttribute("aria-valuetext") === "終了 14:00");
+  const hb = await hE.boundingBox(), hb2 = await hS.boundingBox();
+  check("つまみの触れる範囲は44px以上", hb.width >= 44 && hb.height >= 44 && hb2.width >= 44 && hb2.height >= 44, `${hb.width}x${hb.height}`);
+  let [a, z] = await axis();
+  check("空きが長い（4時間超）ときは、選んだ範囲の前後に絞って拡大する（帯は4時間分）", z - a === 240 && a <= M("13:00") && z >= M("14:00"), `${a}-${z}`);
+  check("1時間ごとの時刻の目盛りが出る", ((await dlg.getByTestId("time-slider").textContent()) ?? "").includes("14:00"));
+  const grab = async (h) => { const b = await h.locator("i").boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+  const dragTo = async (h, minute) => {
+    await dlg.locator(".overflow-y-auto").evaluate((el) => { el.scrollTop = 0; });
+    await page.waitForTimeout(100);
+    [a, z] = await axis();
+    const tb = await track.boundingBox(), ppm = tb.width / (z - a);
+    const c = await grab(h);
+    await page.mouse.move(c.x, c.y); await page.mouse.down();
+    await page.mouse.move(c.x + (tb.x + (minute - a) * ppm - c.x) / 2, c.y, { steps: 4 });
+    await page.mouse.move(tb.x + (minute - a) * ppm, c.y, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForTimeout(150);
+  };
+  await dragTo(hE, M("14:30"));
+  check("終了のつまみを動かす（15分に吸い付く）→ 終了 14:30。選択式の時刻・長さの表示・ボタンも同じ状態", await val(hE) === M("14:30") && await selVal("終了時刻") === M("14:30") && ((await dlg.getByTestId("slider-len").textContent()) ?? "") === "1時間30分"
+    && ((await dlg.getByRole("button", { name: /で予約する/ }).textContent()) ?? "").includes("13:00〜14:30（1時間30分）で予約する"));
+  check("予約表の後ろの強調（tl-preview）も連動する（13:00-14:30）", ((await page.getByTestId("tl-preview").textContent()) ?? "").includes("13:00-14:30"));
+  await dragTo(hE, M("17:00"));
+  check("動かせる範囲の外へは動かせない：終了は、開始から3時間（16:00）で止まる", await val(hE) === M("16:00") && await selVal("終了時刻") === M("16:00"), String(await val(hE)));
+  await dragTo(hS, M("12:30"));
+  check("開始のつまみも、3時間の長さの上限で止まる（終了 16:00 なら、開始は 13:00 まで）", await val(hS) === M("13:00"), String(await val(hS)));
+  await dragTo(hE, M("13:00"));
+  check("最短30分で止まる（終了は 13:30 より前へ行かない）", await val(hE) === M("13:30") && ((await dlg.getByTestId("slider-len").textContent()) ?? "") === "30分", String(await val(hE)));
+  await dragTo(hS, M("12:00"));
+  check("空きの外（12:30 より前）へは行かない：開始は 12:30 で止まる", await val(hS) === M("12:30") && await selVal("開始時刻") === M("12:30"), String(await val(hS)));
+  // 3. 選択式・－／＋・プリセットとの連動
+  await dlg.getByRole("button", { name: "2時間", exact: true }).click();
+  check("プリセット「2時間」→ つまみも 2時間（終了 14:30）", await val(hS) === M("12:30") && await val(hE) === M("14:30"));
+  await dlg.getByRole("button", { name: "終了を15分遅く" }).click();
+  check("終了の「＋」→ つまみも 14:45", await val(hE) === M("14:45"));
+  await dlg.getByLabel("開始時刻").selectOption(String(M("13:15")));
+  check("開始の選択式を変える → つまみも動く（開始 13:15）", await val(hS) === M("13:15") && await selVal("終了時刻") >= M("13:45"));
+  await dlg.getByLabel("開始時刻").selectOption(String(M("16:30")));
+  [a, z] = await axis();
+  check("選択式で遠くへ動かすと、帯は選んだ範囲を含むように取り直される（4時間分のまま）", z - a === 240 && a <= M("16:30") && z >= await val(hE), `${a}-${z}`);
+  // キーボード
+  await dlg.getByRole("button", { name: "30分", exact: true }).click();
+  await hE.focus();
+  await page.keyboard.press("ArrowRight");
+  check("キーボード：終了のつまみで右キー → 15分進む（終了 17:00 → 17:15）", await val(hE) === M("17:15") && await hE.getAttribute("aria-valuetext") === "終了 17:15", String(await val(hE)));
+  await page.keyboard.press("ArrowLeft"); await page.keyboard.press("ArrowLeft"); await page.keyboard.press("ArrowLeft");
+  check("キーボード：左キーでも、最短30分で止まる（終了は 開始+30分 まで）", await val(hE) === (await val(hS)) + 30);
+  await hS.focus();
+  await page.keyboard.press("ArrowLeft");
+  check("キーボード：開始のつまみで左キー → 15分早まる", await val(hS) === M("16:15") && await selVal("開始時刻") === M("16:15"));
+  await closeSheet(page);
+
+  // 短い空きは、空き全体を拡大（部屋A 10:00〜11:00 の1時間）
+  await openAt(1, "10:00");
+  check("空きが短い（1時間）ときは、その空き全体を拡大する（10:00〜11:00）", ((await track.getAttribute("data-axis")) ?? "") === `${M("10:00")}-${M("11:00")}`, (await track.getAttribute("data-axis")) ?? "");
+  await closeSheet(page);
+
+  // 4. 駐車場の案内は、時間の部分のすぐ下（△の時間は赤）
+  await openAt(1, "19:00");
+  const order = await dlg.evaluate((d) => {
+    const q = (x) => d.querySelector(x);
+    const sl = q('[data-testid="time-slider"]'), pm = q('[data-testid="parking-msg"]'), pe = q('select[aria-label="人数"]');
+    const after = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return { ok: !!pm && after(sl, pm) && after(pm, pe), red: pm?.className.includes("border-red-600"), text: pm?.textContent };
+  });
+  check("駐車場の案内（parking-msg）は、時間の部分のすぐ下、人数の欄より上にある。△の時間に触れているときは赤の強調", order.ok && order.red && order.text === BUSY_MSG, JSON.stringify(order));
+  await closeSheet(page);
+
+  // 5. 下に固定のバー：料金（税込）・1人あたり・予約ボタン
+  await openAt(1, "13:00");
+  const bar = dlg.getByTestId("booking-bar");
+  const barY0 = (await bar.boundingBox()).y;
+  await dlg.locator(".overflow-y-auto").evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await page.waitForTimeout(250);
+  const bb = await bar.boundingBox();
+  check("スクロールして一番下まで進んでも、料金と予約ボタンの下部バーは同じ位置に固定されて見える", Math.abs(bb.y - barY0) < 1 && bb.y + bb.height <= 761 && await dlg.getByTestId("public-price").isVisible() && await dlg.getByRole("button", { name: /で予約する/ }).isVisible());
+  check("料金（税込）が下部バーに出る（1時間 ¥1,100）", ((await bar.getByTestId("public-price").textContent()) ?? "").includes("¥1,100"), (await bar.textContent()) ?? "");
+  check("料金・予約ボタンは、1つずつだけ（入力欄の下との重複はない）", await dlg.getByTestId("public-price").count() === 1 && await dlg.locator('button[type="submit"]').count() === 1);
+  await dlg.getByLabel("人数").selectOption("2");
+  await page.waitForTimeout(500);
+  check("人数を2人にすると、1人あたり（¥605）も下部バーに出る", ((await bar.getByTestId("per-person").textContent()) ?? "").includes("¥605"), (await bar.textContent()) ?? "");
+  await dragTo(hE, M("14:30"));
+  await page.waitForTimeout(500);
+  check("つまみで 1時間30分 にすると、料金も下部バーで更新される（2人・1.5時間 ¥1,815）", ((await bar.getByTestId("public-price").textContent()) ?? "").includes("¥1,815") && ((await bar.getByRole("button").textContent()) ?? "").includes("13:00〜14:30（1時間30分）で予約する"), (await bar.textContent()) ?? "");
+  // 送信はバーのボタンから（フォームの外にあるボタンで、予約できる）
+  const reqP = page.waitForRequest((r) => /rpc\/create_reservation/.test(r.url()));
+  await dlg.getByPlaceholder("十字 太郎").fill("固定バー テスト");
+  await bar.getByRole("button", { name: /で予約する/ }).click();
+  const body = (await reqP).postDataJSON();
+  check("下部バーの予約ボタンで、予約できる（13:00〜14:30・2人）", body.p_start_at === t("13:00") && body.p_end_at === t("14:30") && body.p_people === 2 && body.p_name === "固定バー テスト");
+  await page.waitForTimeout(500);
+  check("完了画面は今までどおり（ご予約内容・閉じる）。下部バーは出ない", ((await dlg.textContent()) ?? "").includes("ご予約内容") && await dlg.getByTestId("booking-bar").count() === 0);
+  await ctx.close();
 }
 
 await browser.close();
