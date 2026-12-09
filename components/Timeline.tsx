@@ -4,6 +4,7 @@ import { fmtMin, tint } from "@/lib/types";
 import { pickRange, snap, tapPick, type Span } from "@/lib/timeline";
 import { stackClip, stackItems } from "@/lib/stack";
 import type { Band } from "@/lib/bands";
+import { zen } from "@/lib/zen";
 
 /** 1本の予約ブロック */
 export type TLItem = Span & { id: number; color: string; tentative: boolean; used: boolean; title: string; sub: string };
@@ -306,7 +307,7 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
             <div className="sticky left-0 z-20 flex w-[var(--tl-label)] shrink-0 flex-col justify-center border-r border-neutral-200 bg-white px-2">
               {(() => {
                 const inner = (<>
-                  <span className="truncate">{row.name}</span>
+                  <span className="truncate">{zen(row.name)}</span>
                   {row.badge && <span className="shrink-0 text-[10px] font-normal text-neutral-500">{row.badge}</span>}
                 </>);
                 return onRoomTap
@@ -314,27 +315,27 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
                       className="flex items-center gap-1 truncate text-left text-sm font-semibold underline decoration-neutral-300 decoration-dotted underline-offset-4">{inner}</button>
                   : <p className="flex items-center gap-1 truncate text-sm font-semibold">{inner}</p>;
               })()}
-              {row.note && <p className="truncate text-[10px] leading-tight text-neutral-500">{row.note}</p>}
+              {row.note && <p className="truncate text-[10px] leading-tight text-neutral-500">{zen(row.note)}</p>}
             </div>
             <div
               className="relative cursor-pointer select-none"
               data-track={row.id}
               style={{
                 width,
-                backgroundImage: `linear-gradient(to right, #d4d4d4 1px, transparent 1px), linear-gradient(to right, ${row.bands ? "#dedede" : "#f0f0f0"} 1px, transparent 1px)`,
+                backgroundImage: `linear-gradient(to right, ${row.bands ? "#c4c4c4" : "#d4d4d4"} 1px, transparent 1px), linear-gradient(to right, ${row.bands ? "#efefef" : "#f0f0f0"} 1px, transparent 1px)`,
                 backgroundSize: `${QW * 4}px 100%, ${QW}px 100%`,
               }}
               onPointerDown={down(row)} onPointerMove={move(row)} onPointerUp={up(row)} onPointerCancel={cancel} onClick={click(row)}
             >
               {row.bands && row.bands.map((b, i) => {
-                const w = (b.end - b.start) * PX, c = BAND[b.kind];
+                const w = (b.end - b.start) * PX, c = BAND[b.kind], long = b.end - b.start > 120;
                 return (
                   <div key={`b${i}`} role="img" aria-label={c.label} data-band={b.kind} data-band-start={b.start} data-band-end={b.end}
-                    className="pointer-events-none absolute inset-y-0" style={{ left: (b.start - open) * PX, width: w, background: c.bg, color: c.fg }}>
-                    {/* 記号は、連続した帯ごとに1つだけ。短くて入らない帯（30分未満）は省く。横にスクロールしても、部屋名のすぐ右に残す */}
-                    {w >= 40 && (
-                      <span aria-hidden data-mark={b.kind} className="sticky inline-block pl-1.5 text-[11px] font-bold leading-none md:text-sm"
-                        style={{ left: "calc(var(--tl-label) + 4px)", top: 0, marginTop: 20 }}>{c.mark}</span>
+                    className="pointer-events-none absolute inset-y-0 flex items-center" style={{ left: (b.start - open) * PX, width: w, background: c.bg, color: c.fg, justifyContent: long ? "flex-start" : "center" }}>
+                    {/* 記号は、連続した帯ごとに1つだけ。30分未満の帯は省く。2時間以内の帯は中央。2時間を超える帯は、横にスクロールしても見えている範囲の左端（部屋名のすぐ右）に残る（帯の外にははみ出さない） */}
+                    {w >= 30 * PX && (
+                      <span aria-hidden data-mark={b.kind} data-mark-pos={long ? "sticky" : "center"} className={`text-[11px] font-bold leading-none md:text-sm ${long ? "sticky" : ""}`}
+                        style={long ? { left: "calc(var(--tl-label) + 6px)" } : undefined}>{c.mark}</span>
                     )}
                   </div>
                 );

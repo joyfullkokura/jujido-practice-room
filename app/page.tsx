@@ -16,6 +16,7 @@ import { LINE_ADD_URL, lineHref } from "@/lib/shop";
 import MyBookings from "@/components/MyBookings";
 import NoticeBanner from "@/components/NoticeBanner";
 import { bandsOf } from "@/lib/bands";
+import { zen, zenOpt } from "@/lib/zen";
 
 
 export default function Home() {
@@ -45,7 +46,7 @@ export default function Home() {
       .order("sort_order").order("id")
       .then(({ data, error }) => {
         if (error) return setLoadError(true);
-        setRooms(data ?? []);
+        setRooms((data ?? []).map((r) => ({ ...r, name: zen(r.name), instruments: zenOpt(r.instruments) ?? null, description: zenOpt(r.description) ?? null })));
       });
   }, []);
 

@@ -3,6 +3,8 @@
 import { chromium, devices } from "playwright";
 import { openAdmin, SHOP, mockPhotos, mockMail, OB, RESERVATIONS, R } from "./mock-admin.mjs";
 import { LINE_ADD_URL, lineHref, perPerson } from "../lib/shop.ts";
+import { bandsOf as bandsCalc } from "../lib/bands.ts";
+import { zen } from "../lib/zen.ts";
 
 const url = process.argv[2] ?? "http://localhost:3000";
 const DAY = "2026-11-27";
@@ -2781,6 +2783,45 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   await page.getByRole("button", { name: "追加", exact: true }).click();
   await page.waitForTimeout(400);
   check("DB が断ったときは、ポップアップ「追加できませんでした」が出る", ((await page.getByRole("alertdialog").getByRole("heading").textContent().catch(() => "")) ?? "") === "追加できませんでした");
+  await ctx.close();
+}
+
+
+// ───────── ○△×の記号の置き場所・15分/1時間の線・半角カナ ─────────
+{
+  console.log("--- 一般の画面：記号の置き場所・線・半角カナ");
+  const short = bandsCalc([{ start: 600, end: 615 }, { start: 645, end: 660 }], [], 600, 720);
+  check("30分未満の帯（15分・30分未満）は、帯としては出る（記号は画面側で省く）", short.some((b) => b.kind === "free" && b.end - b.start === 30));
+  check("半角カナを全角に直す（ﾄﾞﾗﾑｾｯﾄ → ドラムセット）。数字・英字・全角はそのまま", zen("ﾄﾞﾗﾑｾｯﾄ") === "ドラムセット" && zen("2階 練習室A") === "2階 練習室A" && zen("ｸﾞﾗﾝﾄﾞﾋﾟｱﾉ ｱｯﾌﾟﾗｲﾄ") === "グランドピアノ アップライト" && zen("ホール") === "ホール");
+  const rooms = [{ id: 1, name: "ﾎｰﾙ", color: "#444", capacity: 30, description: null, sort_order: 1, instruments: "ｸﾞﾗﾝﾄﾞﾋﾟｱﾉ" }];
+  const { ctx, page } = await open({ viewport: { width: 380, height: 800 } }, "/", NOW, LESSON_INFO, (pg) => pg.route(/\/rest\/v1\/rooms/, (r) => r.fulfill({ json: rooms })));
+  const nm = (await page.locator('[data-room="1"]').textContent()) ?? "";
+  check("部屋名・常設楽器の半角カナは、表示で全角になる（ﾎｰﾙ → ホール、ｸﾞﾗﾝﾄﾞﾋﾟｱﾉ → グランドピアノ）", nm.includes("ホール") && nm.includes("グランドピアノ") && !/[\uFF61-\uFF9F]/.test(nm), nm);
+  // 帯の長さが2時間以内なら中央、2時間を超えるなら sticky（横スクロールで、見えている範囲の左端に残り、帯の外にはみ出さない）
+  const geo = () => page.evaluate(() => [...document.querySelectorAll('[data-track="1"] [data-band]')].map((b) => {
+    const r = b.getBoundingClientRect(), m = b.querySelector("[data-mark]")?.getBoundingClientRect(), box = document.querySelector("[data-timeline]").getBoundingClientRect();
+    return { k: b.dataset.band, w: r.width, l: r.left, r: r.right, pos: b.querySelector("[data-mark]")?.dataset.markPos ?? null, mc: m ? (m.left + m.right) / 2 : null, ml: m?.left ?? null, mr: m?.right ?? null, boxL: box.left };
+  }));
+  let g = await geo();
+  const med = g.filter((x) => x.w <= 160 && x.pos), lng = g.filter((x) => x.w > 160);
+  check("2時間以内の帯は、記号が帯の中央にある", med.length > 0 && med.every((x) => Math.abs(x.mc - (x.l + x.r) / 2) < 2 && x.pos === "center"), JSON.stringify(med).slice(0, 160));
+  check("2時間を超える帯は、記号が sticky（長い帯の左端）", lng.length > 0 && lng.every((x) => x.pos === "sticky"), JSON.stringify(lng).slice(0, 160));
+  // 横にスクロール：長い帯の記号は、見えている範囲の左端（部屋名のすぐ右）に残り、帯の外へはみ出さない
+  await page.locator("[data-timeline]").evaluate((el) => { el.scrollLeft = 300; });
+  await page.waitForTimeout(200);
+  g = await geo();
+  const lg = g.find((x) => x.pos === "sticky");
+  const labelR = await page.locator('[data-room="1"] > div:first-child').evaluate((el) => el.getBoundingClientRect().right);
+  check("横にスクロールしても、長い帯の記号は、今見えている範囲の左端（部屋名の右）に残る", !!lg && lg.ml >= labelR - 1 && lg.ml <= labelR + 14, JSON.stringify(lg));
+  check("記号は帯の外にはみ出さない", g.filter((x) => x.pos).every((x) => x.ml >= x.l - 0.5 && x.mr <= x.r + 0.5));
+  await page.locator("[data-timeline]").evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+  await page.waitForTimeout(200);
+  g = await geo();
+  check("右端までスクロールしても、記号は帯の中（右の端を越えない）", g.filter((x) => x.pos).every((x) => x.ml >= x.l - 0.5 && x.mr <= x.r + 0.5));
+  // 線：15分ごとは薄く、1時間ごとは少し濃い
+  const bgi = await page.locator('[data-track="1"]').evaluate((el) => getComputedStyle(el).backgroundImage);
+  const cols = [...bgi.matchAll(/rgb\((\d+), (\d+), (\d+)\)/g)].map((m) => Number(m[1]));
+  check("1時間ごとの線のほうが、15分ごとの線より濃い（15分ごとは薄い）", cols.length >= 2 && cols[0] < cols[1] && cols[1] >= 235, JSON.stringify(cols));
   await ctx.close();
 }
 
