@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fmtMin, tint } from "@/lib/types";
 import { pickRange, snap, tapPick, type Span } from "@/lib/timeline";
 import { stackClip, stackItems } from "@/lib/stack";
+import type { Band } from "@/lib/bands";
 
 /** 1本の予約ブロック */
 export type TLItem = Span & { id: number; color: string; tentative: boolean; used: boolean; title: string; sub: string };
@@ -13,7 +14,16 @@ export type TLRow = {
   closed: (Span & { label?: string })[];
   /** そのほか選べない時間（過ぎた時間など。灰色） */
   unavailable?: Span[];
+  /** 一般の画面：○△×の帯。指定すると、予約ブロック・斜線・灰色の代わりに、この帯だけを描く（選び方のルールは rules のまま） */
+  bands?: Band[];
 };
+
+/** ○△×の帯の色と記号（色だけに頼らず、必ず記号を併記する） */
+const BAND = {
+  free: { bg: "rgba(34,160,80,0.16)", fg: "#166534", mark: "○", label: "空き" },
+  warn: { bg: "rgba(234,179,8,0.30)", fg: "#854d0e", mark: "△", label: "部屋は空き・駐車場なし" },
+  x: { bg: "rgba(115,115,115,0.20)", fg: "#525252", mark: "×", label: "予約不可" },
+} as const;
 
 /** 範囲の選び方。管理画面は既定（ほかの予約にかからなければ自由）、一般の画面は 30分〜3時間・営業時間内などのルールを渡す */
 export type PickRules = {
@@ -311,26 +321,39 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
               data-track={row.id}
               style={{
                 width,
-                backgroundImage: "linear-gradient(to right, #d4d4d4 1px, transparent 1px), linear-gradient(to right, #f0f0f0 1px, transparent 1px)",
+                backgroundImage: `linear-gradient(to right, #d4d4d4 1px, transparent 1px), linear-gradient(to right, ${row.bands ? "#dedede" : "#f0f0f0"} 1px, transparent 1px)`,
                 backgroundSize: `${QW * 4}px 100%, ${QW}px 100%`,
               }}
               onPointerDown={down(row)} onPointerMove={move(row)} onPointerUp={up(row)} onPointerCancel={cancel} onClick={click(row)}
             >
-              {off.map((s, i) => (
+              {row.bands && row.bands.map((b, i) => {
+                const w = (b.end - b.start) * PX, c = BAND[b.kind];
+                return (
+                  <div key={`b${i}`} role="img" aria-label={c.label} data-band={b.kind} data-band-start={b.start} data-band-end={b.end}
+                    className="pointer-events-none absolute inset-y-0" style={{ left: (b.start - open) * PX, width: w, background: c.bg, color: c.fg }}>
+                    {/* 記号は、連続した帯ごとに1つだけ。短くて入らない帯（30分未満）は省く。横にスクロールしても、部屋名のすぐ右に残す */}
+                    {w >= 40 && (
+                      <span aria-hidden data-mark={b.kind} className="sticky inline-block pl-1.5 text-[11px] font-bold leading-none md:text-sm"
+                        style={{ left: "calc(var(--tl-label) + 4px)", top: 0, marginTop: 20 }}>{c.mark}</span>
+                    )}
+                  </div>
+                );
+              })}
+              {!row.bands && off.map((s, i) => (
                 <div key={i} className="pointer-events-none absolute inset-y-0 bg-neutral-100/80" style={{ left: (s.start - open) * PX, width: (s.end - s.start) * PX }} />
               ))}
-              {(row.unavailable ?? []).map((s, i) => {
+              {!row.bands && (row.unavailable ?? []).map((s, i) => {
                 const l = Math.max(s.start, open), r = Math.min(s.end, close);
                 return r > l && <div key={`u${i}`} className="pointer-events-none absolute inset-y-0 bg-neutral-100/80" style={{ left: (l - open) * PX, width: (r - l) * PX }} />;
               })}
-              {row.closed.map((c, i) => (
+              {!row.bands && row.closed.map((c, i) => (
                 <div key={`c${i}`} className="pointer-events-none absolute inset-y-0 overflow-hidden border-x border-neutral-300 px-1.5 pt-1 text-[11px] text-neutral-500"
                   style={{ left: (Math.max(c.start, open) - open) * PX, width: (Math.min(c.end, close) - Math.max(c.start, open)) * PX,
                     backgroundImage: "repeating-linear-gradient(135deg, #eee 0 6px, #fafafa 6px 12px)" }}>
                   {c.label ?? "予約不可"}
                 </div>
               ))}
-              {row.items.map((it) => {
+              {!row.bands && row.items.map((it) => {
                 const l = Math.max(it.start, open), r = Math.min(it.end, close);
                 if (r <= l) return null;
                 const Tag = onItem ? "button" : "div";

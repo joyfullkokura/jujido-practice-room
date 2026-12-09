@@ -176,6 +176,17 @@ export async function openAdmin(page, url, { rooms = ROOMS, reservations = RESER
   await page.route(/\/rest\/v1\/rpc\/(move|unmove)_lesson_session/, (r) => r.fulfill({ status: 204, body: "" }));
   await page.route(/\/rest\/v1\/closures/, (r) => r.fulfill({ json: closures }));
   await page.route(/\/rest\/v1\/business_hours/, (r) => r.fulfill({ json: hours }));
+  // お知らせ（notices）：追加・変更・削除ができる簡単な入れ物（page.notices に残る）
+  const nst = (page.notices = [{ id: 1, body: "年末年始は休業します", link_url: null, sort_order: 1, active: true, created_at: t("08:00") },
+    { id: 2, body: "公式LINEができました", link_url: "https://line.me/R/ti/p/@193zuazn", sort_order: 2, active: true, created_at: t("08:01") }]);
+  await page.route(/\/rest\/v1\/notices/, (r) => {
+    const q = r.request(), m = q.method(), id = Number(/id=eq\.(\d+)/.exec(q.url())?.[1]);
+    if (m === "GET") return r.fulfill({ json: [...nst].sort((x, y) => x.sort_order - y.sort_order || x.id - y.id) });
+    if (m === "POST") { const b = q.postDataJSON(); nst.push({ id: Math.max(0, ...nst.map((x) => x.id)) + 1, created_at: t("09:00"), ...b }); return r.fulfill({ status: 201, json: [{ id: nst.at(-1).id }] }); }
+    if (m === "PATCH") { Object.assign(nst.find((x) => x.id === id) ?? {}, q.postDataJSON()); return r.fulfill({ status: 204, body: "" }); }
+    if (m === "DELETE") { const k = nst.findIndex((x) => x.id === id); if (k >= 0) nst.splice(k, 1); return r.fulfill({ status: 204, body: "" }); }
+    return r.fulfill({ status: 204, body: "" });
+  });
   await mockPhotos(page);   // 既定は写真なし
   await mockMail(page);     // 既定はメールの記録なし（知らせは出ない）（テストで必要なときは、あとから mockPhotos で上書きする）
   await page.goto(`${url}/admin`, { waitUntil: "networkidle" });

@@ -12,6 +12,7 @@ import AccountTab from "@/components/admin/AccountTab";
 import NotifyTab from "@/components/admin/NotifyTab";
 import PhotoManager from "@/components/admin/PhotoManager";
 import TeachersTab from "@/components/admin/TeachersTab";
+import NoticesTab from "@/components/admin/NoticesTab";
 import LessonSettingsTab from "@/components/admin/LessonSettings";
 import { Button, Field, Notice, SectionTitle, TimeSelect } from "@/components/ui";
 
@@ -22,6 +23,7 @@ const SUBS = [
   { key: "prices", label: "料金・楽器" },
   { key: "guide", label: "行き方の写真" },
   { key: "notify", label: "通知・予約の制限" },
+  { key: "notices", label: "お知らせ" },
   { key: "teachers", label: "講師" },
   { key: "lessons", label: "定期レッスン" },
   { key: "history", label: "変更履歴" },
@@ -55,6 +57,7 @@ export default function SettingsTab({ rooms, reloadRooms, email, onMailChanged, 
           </div>
         )}
         {sub === "notify" && <NotifyTab onChanged={onMailChanged} />}
+        {sub === "notices" && <NoticesTab />}
         {sub === "teachers" && <TeachersTab />}
         {sub === "lessons" && <LessonSettingsTab />}
         {sub === "account" && <AccountTab email={email} />}

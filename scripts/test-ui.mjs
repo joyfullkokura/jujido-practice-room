@@ -39,6 +39,7 @@ const LINE_MSG = "駐車場は定期レッスンが優先となりますので�
 /** 一般の料金（税込）：有料の設定なら 1時間 1,000円＋税。PRICE_ON=false で「無料の設定」（null が返る） */
 let PRICE_ON = true;
 const CODE = "0123456789abcdef".repeat(4);   // 取り消しコード（テスト用）
+let NOTICES = [];   // お知らせ（null は読み込み失敗）
 let CANCEL_ON = true, CUSTOMER_MAIL = false, CANCEL_MIN = 120;   // CANCEL_MIN：取り消せる期限（利用開始の何分前まで。-1＝取り消し不可）
 async function open(ctxOpts, path = "/", now = NOW, info = LESSON_INFO, before = null) {
   const ctx = await browser.newContext({ ...ctxOpts, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
@@ -59,6 +60,7 @@ async function open(ctxOpts, path = "/", now = NOW, info = LESSON_INFO, before =
   await page.route(/\/rest\/v1\/rpc\/public_config/, (r) => r.fulfill({ json: { customer_mail: CUSTOMER_MAIL, cancel_enabled: CANCEL_MIN !== -1, cancel_deadline_min: CANCEL_MIN } }));
   await page.route(/\/rest\/v1\/rpc\/public_lesson_info/, (r) => info === null
     ? r.fulfill({ status: 404, json: { code: "PGRST202", message: "Could not find the function" } }) : r.fulfill({ json: info }));
+  await page.route(/\/rest\/v1\/notices/, (r) => NOTICES === null ? r.fulfill({ status: 500, json: { code: "XX000", message: "boom" } }) : r.fulfill({ json: NOTICES }));
   await page.route(/\/rest\/v1\/rooms/, (r) => r.fulfill({ json: ROOMS }));
   await page.route(/\/rest\/v1\/booked_slots/, (r) => r.fulfill({ json: SLOTS }));
   await page.route(/\/rest\/v1\/closures/, (r) => r.fulfill({ json: CLOSURES }));
@@ -94,10 +96,19 @@ async function pubPoint(page, room, time, open = PUB_OPEN) {
   check("部屋が縦に並ぶ（2部屋）", await page.locator("[data-track]").count() === 2);
   check("部屋名と常設楽器を表示", ((await page.locator('[data-room="1"]').textContent()) ?? "").includes("練習室Aドラムセット"));
   const items = await page.locator("[data-item]").allTextContents();
-  check("予約は「予約済」とだけ表示（名前・区分は出ない）", items.length === 3 && items.every((x) => /^\d+:\d+-\d+:\d+予約済$/.test(x)), items.join(" / "));
-  check("区分の色分けはしない（予約済はすべて同じ灰色）", (await page.locator("[data-item]").evaluateAll((els) => els.map((e) => getComputedStyle(e).borderLeftColor))).every((c) => c === "rgb(115, 115, 115)"));
-  check("予約済のブロックは押せない（ボタンではない）", (await page.locator("[data-item]").evaluateAll((els) => els.map((e) => e.tagName))).every((t) => t === "DIV"));
-  check("メンテナンスは「メンテナンス」と表示", ((await page.locator('[data-track="2"]').textContent()) ?? "").includes("メンテナンス"));
+  const bandsOf = (room) => page.locator(`[data-track="${room}"] [data-band]`).evaluateAll((els) => els.map((e) => `${e.dataset.band}:${e.dataset.bandStart}-${e.dataset.bandEnd}`).join(" "));
+  const H = (a, b, k) => `${k}:${M(a)}-${M(b)}`;
+  check("○△×の帯：部屋A（空き○・予約済×・駐車場なし△・予約不可×）", await bandsOf(1) === [H("10:00", "11:00", "free"), H("11:00", "12:30", "x"), H("12:30", "17:15", "free"), H("17:15", "18:45", "x"), H("18:45", "19:30", "warn"), H("19:30", "20:00", "free"), H("20:00", "21:00", "x")].join(" "), await bandsOf(1));
+  check("○△×の帯：部屋B（メンテナンス・定期レッスンの前後の余白・予約不可は、まとめて×。駐車場なしは△）", await bandsOf(2) === [H("10:00", "11:00", "x"), H("11:00", "13:00", "free"), H("13:00", "16:00", "x"), H("16:00", "18:30", "free"), H("18:30", "19:30", "warn"), H("19:30", "21:00", "x")].join(" "), await bandsOf(2));
+  const marks = await page.locator("[data-track] [data-mark]").evaluateAll((els) => els.map((e) => ({ t: e.textContent, k: e.dataset.mark, band: e.parentElement.dataset.band })));
+  check("記号は、連続した帯ごとに1つだけ（○△×で、帯の数と同じ）。帯の種類と記号が合っている", marks.length === await page.locator("[data-track] [data-band]").count() && marks.every((m) => ({ free: "○", warn: "△", x: "×" })[m.k] === m.t && m.k === m.band), JSON.stringify(marks).slice(0, 120));
+  const text = (await page.locator("[data-timeline]").textContent()) ?? "";
+  check("×の帯には、名前・時間・理由の文字を出さない（予約済・メンテナンス・店の都合・受付終了などの文字がない）", !/予約済|メンテナンス|店の都合|受付終了|予約不可/.test(text.replace(/[○△×]/g, "")), text.slice(0, 80));
+  check("予約済のブロック（[data-item]）は出さない", await page.locator("[data-item]").count() === 0);
+  check("帯は色だけでなく記号つき（role=img・名前つき）", await page.locator('[data-band="x"]').first().getAttribute("role") === "img");
+  check("15分ごとの細い線がある（背景の格子が15分＝20px）", (await page.locator('[data-track="1"]').evaluate((el) => getComputedStyle(el).backgroundSize)).includes("20px"));
+  check("1時間の幅は80px（変えていない）", Math.round(await page.locator('[data-track="1"]').evaluate((el) => el.getBoundingClientRect().width)) === (21 - 10) * 80);
+  check("凡例が上に1行：「○ 空き　△ 部屋は空き・駐車場なし　× 予約不可」", ((await page.getByTestId("legend").textContent()) ?? "").replace(/\s/g, "") === "○空き△部屋は空き・駐車場なし×予約不可");
 
   console.log("--- 一般の画面（PC）：ドラッグで範囲選択");
   async function drag(room, from, to) {
@@ -200,8 +211,7 @@ async function pubPoint(page, room, time, open = PUB_OPEN) {
   const { ctx, page } = await open({ viewport: { width: 1366, height: 900 } });
   console.log("--- 一般の画面：定期レッスンの前後の余白・駐車場の案内");
   const notice = (await page.getByTestId("parking-notice").textContent().catch(() => "")) ?? "";
-  check("駐車場が利用できない時間帯（18:30〜19:30）と、その案内が出る", notice.includes("18:30〜19:30") && notice.includes(BUSY_MSG), notice);
-  check("もう1つの案内（LINEでお問い合わせください）も出る", notice.includes(LINE_MSG));
+  check("△の説明は凡例に入り、下に1行だけ「△の時間は、車で来る場合は事前にLINEで相談してください」が出る（赤い帯・長い注意文は出ない）", notice === "△の時間は、車で来る場合は事前にLINEで相談してください" && await page.getByText(BUSY_MSG).count() === 0 && await page.getByText(LINE_MSG).count() === 0, notice);
   let p = await pubPoint(page, 2, "19:40");
   await page.mouse.click(p.x, p.y);
   await page.waitForTimeout(400);
@@ -575,7 +585,7 @@ async function trackPoint(page, room, time) {
   await page.getByRole("button", { name: "設定", exact: true }).click();
   await page.waitForTimeout(400);
   const subs = await page.getByRole("navigation", { name: "設定の項目" }).getByRole("button").allTextContents();
-  check("設定に 教室・営業時間・臨時休業・料金・行き方の写真・通知・講師・定期レッスン・変更履歴・アカウント がまとまっている", subs.join(",") === "教室,営業時間・休業日,臨時休業・予約不可,料金・楽器,行き方の写真,通知・予約の制限,講師,定期レッスン,変更履歴,アカウント", subs.join(","));
+  check("設定に 教室・営業時間・臨時休業・料金・行き方の写真・通知・お知らせ・講師・定期レッスン・変更履歴・アカウント がまとまっている", subs.join(",") === "教室,営業時間・休業日,臨時休業・予約不可,料金・楽器,行き方の写真,通知・予約の制限,お知らせ,講師,定期レッスン,変更履歴,アカウント", subs.join(","));
 
   await page.getByRole("button", { name: "営業時間・休業日", exact: true }).click();
   await page.waitForTimeout(400);
@@ -2634,6 +2644,143 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   await page.mouse.move(rb.x + rb.width / 2 - 60 * PXM, await rowY(3), { steps: 10 });
   check("定期レッスン以外（一般貸出）を、定期レッスンの時間に置こうとすると赤い（今までどおり）", (await ghost.getAttribute("data-bad")) === "true");
   await page.keyboard.press("Escape"); await page.mouse.up(); await page.waitForTimeout(300);
+  await ctx.close();
+}
+
+
+// ───────── 一般の画面：お知らせバナー ─────────
+{
+  const N = (id, body, o = {}) => ({ id, body, link_url: null, sort_order: id, active: true, created_at: t("08:00"), ...o });
+  const banner = (page) => page.getByTestId("notice-banner");
+  console.log("--- 一般の画面：お知らせバナー");
+  NOTICES = [];
+  let { ctx, page } = await open({ viewport: { width: 380, height: 800 } });
+  check("0本のときは、何も出さない", await banner(page).count() === 0);
+  await ctx.close();
+  NOTICES = null;
+  ({ ctx, page } = await open({ viewport: { width: 380, height: 800 } }));
+  check("読み込みに失敗したときは、バナーを出さず、予約表はそのまま使える", await banner(page).count() === 0 && await page.locator("[data-track]").count() === 2);
+  await ctx.close();
+  NOTICES = [N(1, "年末年始は休業します")];
+  ({ ctx, page } = await open({ viewport: { width: 380, height: 800 } }));
+  check("1本だけなら、切り替えず固定（点・送りボタンは出ない）。バナーは一番上", ((await banner(page).textContent()) ?? "").includes("年末年始は休業します") && await page.getByTestId("notice-dots").count() === 0
+    && (await banner(page).boundingBox()).y < 2);
+  await page.clock.fastForward(12000);
+  await page.waitForTimeout(200);
+  check("1本のときは、時間がたっても変わらない", ((await banner(page).textContent()) ?? "").includes("年末年始は休業します"));
+  await ctx.close();
+  NOTICES = [N(1, "一つ目のお知らせ"), N(2, "二つ目のお知らせ", { link_url: "https://line.me/R/ti/p/@193zuazn" }), N(3, "三つ目 <b>太字</b>のつもり")];
+  ({ ctx, page } = await open({ viewport: { width: 380, height: 800 } }));
+  const txt = async () => (((await page.getByTestId("notice-text").textContent()) ?? "").trim());
+  check("複数あるとき、最初は1本目。右に点が本数ぶん出る", await txt() === "一つ目のお知らせ" && await page.getByTestId("notice-dots").getByRole("button", { name: /お知らせ \d／3/ }).count() === 3);
+  await page.clock.fastForward(5200);
+  await page.waitForTimeout(300);
+  check("5秒たつと、次のお知らせに切り替わる（リンクつきは、https のリンクになる）", await txt() === "二つ目のお知らせ" && (await page.getByTestId("notice-text").locator("a").getAttribute("href")) === "https://line.me/R/ti/p/@193zuazn"
+    && (await page.getByTestId("notice-text").locator("a").getAttribute("rel")) === "noopener noreferrer" && (await page.getByTestId("notice-text").locator("a").getAttribute("target")) === "_blank");
+  await page.getByRole("button", { name: "次のお知らせ" }).click();
+  await page.waitForTimeout(200);
+  check("「›」で手動で次へ送れる。HTML は文字のまま表示し、タグとして働かない", await txt() === "三つ目 <b>太字</b>のつもり" && await page.getByTestId("notice-text").locator("b").count() === 0);
+  await page.getByTestId("notice-dots").getByRole("button", { name: "お知らせ 1／3" }).click();
+  await page.waitForTimeout(200);
+  check("点を押すと、そのお知らせへ移る", await txt() === "一つ目のお知らせ");
+  check("切り替わりは、ふわっと現れる（動きを減らす設定でなければ、animation がある）", (await page.getByTestId("notice-text").evaluate((el) => getComputedStyle(el).animationName)) === "notice-fade");
+  await ctx.close();
+  // 動きを減らす設定：ふわっとした動きをやめる
+  NOTICES = [N(1, "一つ目"), N(2, "二つ目")];
+  ({ ctx, page } = await open({ viewport: { width: 380, height: 800 }, reducedMotion: "reduce" }));
+  check("動きを減らす設定の人には、切り替えの動き（animation）をやめる", (await page.getByTestId("notice-text").evaluate((el) => getComputedStyle(el).animationName)) === "none");
+  await ctx.close();
+  // javascript: などのリンクは、リンクにしない
+  NOTICES = [N(1, "怪しいリンク", { link_url: "javascript:alert(1)" })];
+  ({ ctx, page } = await open({ viewport: { width: 380, height: 800 } }));
+  check("https:// で始まらないリンク先は、リンクにしない（文字だけ）", await page.getByTestId("notice-text").locator("a").count() === 0 && (await txt()) === "怪しいリンク");
+  await ctx.close();
+  NOTICES = [];
+}
+
+// ───────── 一般の画面：○△×（選び方・今の時刻・△）と、スマホ幅の見た目 ─────────
+{
+  console.log("--- 一般の画面：○△×の選び方・過ぎた時間");
+  const { ctx, page } = await open({ viewport: { width: 380, height: 800 } }, "/", `${DAY}T12:40:00+09:00`);
+  const bands = (room) => page.locator(`[data-track="${room}"] [data-band]`).evaluateAll((els) => els.map((e) => `${e.dataset.band}:${e.dataset.bandStart}-${e.dataset.bandEnd}`).join(" "));
+  const first = ((await bands(1)).split(" ")[0]);
+  check("過ぎた時間（12:40より前）は、予約済みと同じ×の帯になる（受付開始は今から）", first.startsWith("x:600-") && Number(first.split("-")[1]) >= M("12:40"), first);
+  check("スマホ幅でも15分のマス（20px）のまま。×の記号がある", (await page.locator('[data-track="1"]').evaluate((el) => getComputedStyle(el).backgroundSize)).includes("20px") && await page.locator("[data-mark=x]").count() > 0);
+  const p = await pubPoint(page, 1, "14:00");
+  await page.mouse.click(p.x, p.y);
+  await page.waitForTimeout(400);
+  const s = await sheetTimes(page).catch(() => null);
+  check("○の上をタップすると予約フォームが開く（開始 14:00・1時間）", s?.start === "14:00" && s?.end === "15:00", s ? `${s.start}〜${s.end}` : "開かない");
+  await closeSheet(page);
+  const px = await pubPoint(page, 1, "11:30");
+  await page.mouse.click(px.x, px.y);
+  await page.waitForTimeout(400);
+  check("×の上は選べない（フォームが開かない）", await page.locator('[role="dialog"]').count() === 0);
+  await ctx.close();
+  // PC：なぞって選ぶ
+  const pc = await open({ viewport: { width: 1366, height: 900 } });
+  const a = await pubPoint(pc.page, 3 > 2 ? 1 : 1, "13:00");
+  await pc.page.mouse.move(a.x, a.y); await pc.page.mouse.down();
+  for (let i = 1; i <= 8; i++) { await pc.page.mouse.move(a.x + (M("14:30") - M("13:00")) * TPX * i / 8, a.y); await pc.page.waitForTimeout(16); }
+  await pc.page.mouse.up();
+  await pc.page.waitForTimeout(400);
+  const s2 = await sheetTimes(pc.page).catch(() => null);
+  check("PC：なぞって選べる（13:00→14:30）", s2?.start === "13:00" && s2?.end === "14:45", s2 ? `${s2.start}〜${s2.end}` : "開かない");
+  await pc.ctx.close();
+}
+
+
+// ───────── 管理画面：お知らせの設定（追加・並べ替え・非表示・削除） ─────────
+{
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  console.log("--- 管理画面：お知らせ");
+  await page.getByRole("button", { name: "設定", exact: true }).click();
+  await page.getByRole("navigation", { name: "設定の項目" }).getByRole("button", { name: "お知らせ", exact: true }).click();
+  await page.waitForTimeout(500);
+  const rows = () => page.getByRole("list", { name: "お知らせ一覧" }).locator("li[data-notice]");
+  const bodies = async () => rows().evaluateAll((els) => els.map((e) => e.querySelector("input").value));
+  check("登録済みのお知らせが並び順どおりに出る", (await bodies()).join("|") === "年末年始は休業します|公式LINEができました");
+  await page.getByLabel(/お知らせの文（40字まで）/).fill("a".repeat(41));
+  await page.getByRole("button", { name: "追加", exact: true }).click();
+  check("41字は、画面で止める（文は40字まで）", ((await page.getByRole("alert").first().textContent()) ?? "").includes("40字まで") && page.notices.length === 2);
+  await page.getByLabel(/お知らせの文（40字まで）/).fill("新しいお知らせ");
+  await page.getByLabel(/リンク先（任意/).fill("http://example.com");
+  await page.getByRole("button", { name: "追加", exact: true }).click();
+  check("リンク先が https:// で始まらないものは、画面で止める", ((await page.getByRole("alert").first().textContent()) ?? "").includes("https://") && page.notices.length === 2);
+  await page.getByLabel(/リンク先（任意/).fill("https://example.com/news");
+  await page.getByRole("button", { name: "追加", exact: true }).click();
+  await page.waitForTimeout(400);
+  const added = page.notices.at(-1);
+  check("追加できる（文・リンク先・表示する・並び順は最後）", page.notices.length === 3 && added.body === "新しいお知らせ" && added.link_url === "https://example.com/news" && added.active === true && added.sort_order === 3 && (await bodies()).at(-1) === "新しいお知らせ", JSON.stringify(added));
+  // 並べ替え：3本目を1つ上へ
+  await rows().nth(2).getByRole("button", { name: "上へ" }).click();
+  await page.waitForTimeout(500);
+  check("「上へ」で並び順が入れ替わる（新しい → 2番目）。並び順の番号が1・2・3に振り直される", (await bodies()).join("|") === "年末年始は休業します|新しいお知らせ|公式LINEができました"
+    && [...page.notices].sort((x, y) => x.sort_order - y.sort_order).map((x) => x.id).join(",") === "1,3,2", JSON.stringify(page.notices.map((x) => [x.id, x.sort_order])));
+  check("先頭の「上へ」と、末尾の「下へ」は押せない", await rows().first().getByRole("button", { name: "上へ" }).isDisabled() && await rows().last().getByRole("button", { name: "下へ" }).isDisabled());
+  // 非表示
+  await rows().nth(1).getByLabel("表示する").uncheck();
+  await page.waitForTimeout(400);
+  check("「表示する」を外すと、非表示（active=false）になる（一覧には残る）", page.notices.find((x) => x.id === 3).active === false && await rows().count() === 3);
+  // 削除
+  page.once("dialog", (d) => d.accept());
+  await rows().nth(1).getByRole("button", { name: "削除" }).click();
+  await page.waitForTimeout(400);
+  check("削除できる", page.notices.length === 2 && (await bodies()).join("|") === "年末年始は休業します|公式LINEができました");
+  // 保存：文を変える
+  await rows().first().getByLabel("お知らせの文").fill("年末年始は 12/29〜1/3 休業");
+  await rows().first().getByRole("button", { name: "保存" }).click();
+  await page.waitForTimeout(400);
+  check("文を直して保存できる", page.notices[0].body === "年末年始は 12/29〜1/3 休業");
+  // サーバーが断ったとき（権限など）は、ポップアップ
+  await page.route(/\/rest\/v1\/notices/, (r) => r.request().method() === "POST" ? r.fulfill({ status: 403, json: { code: "42501", message: "denied" } }) : r.fallback());
+  await page.getByLabel(/お知らせの文（40字まで）/).fill("断られる");
+  await page.getByRole("button", { name: "追加", exact: true }).click();
+  await page.waitForTimeout(400);
+  check("DB が断ったときは、ポップアップ「追加できませんでした」が出る", ((await page.getByRole("alertdialog").getByRole("heading").textContent().catch(() => "")) ?? "") === "追加できませんでした");
   await ctx.close();
 }
 

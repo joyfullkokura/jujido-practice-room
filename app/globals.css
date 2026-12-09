@@ -46,3 +46,8 @@ body { background: #fff; color: #1d2025; font-feature-settings: "palt" 1; }
   @page { size: A4; margin: 12mm; }
   body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* お知らせバナー：切り替わるとき、ふわっと現れる（0.5秒）。動きを減らす設定では、動かさない */
+@keyframes notice-fade { from { opacity: 0; } to { opacity: 1; } }
+.notice-fade { animation: notice-fade 0.5s ease-out; }
+@media (prefers-reduced-motion: reduce) { .notice-fade { animation: none; } }

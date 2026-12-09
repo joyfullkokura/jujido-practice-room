@@ -8,15 +8,15 @@ import { useShopCalendar } from "@/lib/useShopCalendar";
 import Timeline, { type PickRules, type TLRow } from "@/components/Timeline";
 import DateBar from "@/components/DateBar";
 import BookingSheet from "@/components/BookingSheet";
-import { PARKING_BUSY_MSG, PARKING_LINE_MSG, bufferSpans, parkingBusySpans, type LessonInfoRow } from "@/lib/publicLesson";
+import { bufferSpans, parkingBusySpans, type LessonInfoRow } from "@/lib/publicLesson";
 import { fmtMin } from "@/lib/types";
 import { GuideSheet, RoomInfoSheet } from "@/components/PhotoViewer";
 import { fetchGuidePhotos } from "@/lib/photos";
 import { LINE_ADD_URL, lineHref } from "@/lib/shop";
 import MyBookings from "@/components/MyBookings";
+import NoticeBanner from "@/components/NoticeBanner";
+import { bandsOf } from "@/lib/bands";
 
-/** 一般の人に見せる予約済みの色（区分では色分けしない） */
-const BOOKED = "#737373";
 
 export default function Home() {
   const [now, setNow] = useState<{ date: string; min: number } | null>(null);
@@ -89,17 +89,14 @@ export default function Home() {
     });
   }, [bookings, closedOf, hoursOf, date, now, info]);
 
-  const rows: TLRow[] = useMemo(() => rooms.map((r) => {
-    const busy = busyOf(r.id);
-    return {
-      id: r.id, name: r.name, note: r.instruments ?? undefined,
-      // 中身は出さず「予約済」とだけ
-      items: busy.filter((b) => b.kind === "booked").map((b, i) => ({ id: r.id * 1000 + i, start: b.start, end: b.end, color: BOOKED,
-        tentative: false, used: false, title: "予約済", sub: "" })),
-      closed: busy.filter((b) => b.kind === "closed").map((b) => ({ start: b.start, end: b.end, label: b.label })),
-      unavailable: busy.filter((b) => b.kind === "past" || b.kind === "buffer"),
-    };
-  }), [rooms, busyOf]);
+  // ○△×の帯：予約済み・予約不可・営業時間外・過ぎた時間・定期レッスンの前後の余白は、まとめて「×」（名前・時間・理由は出さない）。
+  // 空きのうち、駐車場が利用できない時間帯は「△」、それ以外は「○」
+  const parkingSpans = useMemo(() => (info && date ? parkingBusySpans(info, date) : []), [info, date]);
+  const rows: TLRow[] = useMemo(() => rooms.map((r) => ({
+    id: r.id, name: r.name, note: r.instruments ?? undefined,
+    items: [], closed: [],
+    bands: bandsOf(busyOf(r.id), parkingSpans, range.open, range.close),
+  })), [rooms, busyOf, parkingSpans, range]);
 
   // 30分〜3時間・営業時間内・過ぎた時間は不可（lib/slots のルール。DB の create_reservation と同じ）
   const rules: PickRules = useMemo(() => ({
@@ -133,6 +130,7 @@ export default function Home() {
 
   return (
     <div className="min-h-dvh bg-white">
+      <NoticeBanner />
       <header className="border-b border-neutral-200 bg-white">
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 pt-3 pb-3 md:px-8">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -154,16 +152,7 @@ export default function Home() {
         <p className="px-4 pb-3 text-sm text-neutral-600 md:px-0">
           空いている時間をタップすると予約できます（15分単位・30分〜3時間）。PC はなぞって選ぶこともできます。
         </p>
-        {parkingBusy && (
-          <div className="mx-4 mb-3 space-y-1 md:mx-0" data-testid="parking-notice">
-            {parkingBusy.length > 0 && (
-              <p className="border-l-2 border-red-600 bg-red-50 px-3 py-2 text-sm text-red-800">
-                <span className="font-semibold tabular-nums">{parkingBusy.map((s) => `${fmtMin(s.start)}〜${fmtMin(s.end)}`).join("、")}</span>　{PARKING_BUSY_MSG}
-              </p>
-            )}
-            <p className="border-l-2 border-neutral-400 bg-neutral-50 px-3 py-2 text-sm text-neutral-700">{PARKING_LINE_MSG}</p>
-          </div>
-        )}
+        <Legend />
         {loadError && (
           <p className="mx-4 mb-3 border-l-2 border-red-600 bg-red-50 px-3 py-2 text-sm text-red-800 md:mx-0">
             空き状況を読み込めませんでした。通信状況を確認してください。
@@ -176,7 +165,9 @@ export default function Home() {
           pullPrev={date > now.date ? { label: `${Number(addDays(date, -1).slice(5, 7))}/${Number(addDays(date, -1).slice(8, 10))}`, toast: fmtDate(addDays(date, -1)).replace("(", "（").replace(")", "）"), onGo: () => go(addDays(date, -1)) } : undefined}
           scrollTo={{ key: date, minute: date === now.date ? now.min - 30 : (hours?.open ?? range.open) }}
           onPick={(roomId, s) => setPicked({ roomId, date, ...s })} />
-        <Legend />
+        {parkingBusy && parkingBusy.length > 0 && (
+          <p className="mt-2 text-balance px-4 text-sm text-neutral-700 md:px-0" data-testid="parking-notice">△の時間は、車で来る場合は事前にLINEで相談してください</p>
+        )}
       </main>
 
       {lineHref(LINE_ADD_URL) && (
@@ -212,13 +203,12 @@ function NavButton({ label, onClick, dir, disabled }: { label: string; onClick: 
 }
 
 function Legend() {
+  // 色だけに頼らず、記号を併記する（Timeline の帯と同じ色）
   return (
-    <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-2 px-4 text-xs text-neutral-600 md:px-0" aria-label="表示の見かた">
-      <li className="flex items-center gap-1.5"><i className="h-3 w-3 rounded-xs border border-neutral-300 bg-white" />空き</li>
-      <li className="flex items-center gap-1.5"><i className="h-3 w-3 rounded-xs border-l-[3px] bg-neutral-200" style={{ borderColor: BOOKED }} />予約済</li>
-      <li className="flex items-center gap-1.5"><i className="h-3 w-3 rounded-xs border border-neutral-300" style={{ backgroundImage: "repeating-linear-gradient(135deg, #eee 0 3px, #fafafa 3px 6px)" }} />予約不可・メンテナンス</li>
-      <li className="flex items-center gap-1.5"><i className="h-3 w-3 rounded-xs bg-neutral-100" />営業時間外・受付終了・定期レッスンの前後</li>
-      <li className="flex items-center gap-1.5"><i className="h-3 w-0.5 bg-red-600" />現在時刻</li>
-    </ul>
+    <p className="mx-4 mb-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-neutral-700 md:mx-0" aria-label="表示の見かた" data-testid="legend">
+      <span><b className="mr-1 text-green-800">○</b>空き</span>
+      <span><b className="mr-1 text-yellow-800">△</b>部屋は空き・駐車場なし</span>
+      <span><b className="mr-1 text-neutral-600">×</b>予約不可</span>
+    </p>
   );
 }

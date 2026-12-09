@@ -74,7 +74,10 @@ async function cleanup() {
   if (!lst.error && (lst.data ?? []).length) await c.storage.from("room-photos").remove(lst.data.map((x) => `__TEST__/${x.name}`));
   const lst2 = await c.storage.from("room-photos").list("__TEST__", { limit: 1000 });
   if (!lst.error) check("テストで置いた写真ファイルは Storage に残っていない", (lst2.data ?? []).length === 0, `${(lst2.data ?? []).length}件`);
+  // お知らせ（migration 028）：テストの文（__TEST__ で始まるもの）は、管理者の権限で消す
+  const delN = await c.from("notices").delete().like("body", "\\_\\_TEST\\_\\_%").select("id");
   const { data, error } = await c.rpc("delete_test_data");
+  if (!delN.error) { const leftN = await c.from("notices").select("id").like("body", "\\_\\_TEST\\_\\_%"); check("テストで作ったお知らせは残っていない", !leftN.error && (leftN.data ?? []).length === 0, `${(leftN.data ?? []).length}件`); }
   if (error?.code === "PGRST202") console.log("\n⚠ migration 011 が未実行のため、テストデータは残っています（delete_test_data がない）");
   else if (error) { ng++; console.log(`❌ テストデータの削除に失敗  (${error.code} ${error.message})`); }
   else {
@@ -1933,6 +1936,84 @@ if (!has004) {
             const backS = (await a.from("shop_settings").select("cancel_deadline_min").eq("id", 1).single()).data;
             check("取り消せる期限は、テストの前の値に戻した", backS?.cancel_deadline_min === S0.cancel_deadline_min, JSON.stringify(backS));
           }
+        }
+      }
+    }
+
+    // ───────── お知らせ（migration 028）。文は __TEST__ で始まるものだけ。最後に必ず消す ─────────
+    {
+      const probe28 = await a.from("notices").select("id").limit(1);
+      if (probe28.error) {
+        console.log("\n⚠ migration 028 が未実行のため、お知らせのテストはスキップ");
+      } else {
+        console.log("--- お知らせ（migration 028）");
+        const T = "__TEST__";
+        const ins = (o) => a.from("notices").insert({ body: `${T} 通常`, ...o }).select("id");
+        try {
+          r = await ins({ link_url: "https://example.com/news", sort_order: 9001 });
+          const n1 = r.data?.[0]?.id;
+          check("管理者はお知らせを追加できる（https のリンクつき）", !!n1, desc(r));
+          r = await ins({ body: `${T} 非表示`, active: false, sort_order: 9002 });
+          const n2 = r.data?.[0]?.id;
+          check("管理者は、表示しないお知らせも追加できる", !!n2, desc(r));
+          r = await a.from("notices").select("id, active").in("id", [n1, n2].filter(Boolean));
+          check("管理者は、表示しないお知らせも読める", (r.data ?? []).length === 2, desc(r));
+
+          // 一般の人
+          r = await sb.from("notices").select("id, body, link_url, sort_order, active, created_at").in("id", [n1, n2].filter(Boolean));
+          check("一般の人は、表示するお知らせ（active）を読める。表示しないものは読めない", !r.error && (r.data ?? []).length === 1 && r.data[0].id === n1 && r.data[0].body === `${T} 通常` && r.data[0].link_url === "https://example.com/news", desc(r));
+          r = await sb.from("notices").select("id").eq("id", n2);
+          check("一般の人は、表示しないお知らせを id を指定しても読めない（0件）", !r.error && (r.data ?? []).length === 0, desc(r));
+          r = await sb.from("notices").insert({ body: `${T} 一般から` }).select("id");
+          check("一般の人はお知らせを追加できない", !!r.error, desc(r));
+          r = await sb.from("notices").update({ body: `${T} 書き換え` }).eq("id", n1).select("id");
+          check("一般の人はお知らせを書き換えられない", denied(r), desc(r));
+          r = await sb.from("notices").delete().eq("id", n1).select("id");
+          check("一般の人はお知らせを削除できない", denied(r), desc(r));
+          check("書き換え・削除のあとも、お知らせは変わっていない", (await a.from("notices").select("body").eq("id", n1).single()).data?.body === `${T} 通常`);
+          const { c: u28 } = await login(env.TEST_USER_EMAIL, env.TEST_USER_PASSWORD);
+          if ((await u28.rpc("is_admin")).data === false) {
+            r = await u28.from("notices").insert({ body: `${T} ユーザーから` }).select("id");
+            check("管理者でないログイン済みユーザーはお知らせを追加できない", !!r.error, desc(r));
+            r = await u28.from("notices").update({ body: `${T} x` }).eq("id", n1).select("id");
+            check("管理者でないログイン済みユーザーは書き換えられない", denied(r), desc(r));
+            r = await u28.from("notices").delete().eq("id", n1).select("id");
+            check("管理者でないログイン済みユーザーは削除できない", denied(r), desc(r));
+            r = await u28.from("notices").select("id").eq("id", n2);
+            check("管理者でないログイン済みユーザーは、表示しないものを読めない", !r.error && (r.data ?? []).length === 0, desc(r));
+          }
+          await u28.auth.signOut();
+
+          // 入力の制約
+          for (const [label, o] of [
+            ["http:// のリンク先は拒否 (23514)", { link_url: "http://example.com" }],
+            ["javascript: のリンク先は拒否 (23514)", { link_url: "javascript:alert(1)" }],
+            ["空白を含むリンク先は拒否 (23514)", { link_url: "https://example.com/a b" }],
+            ["タグ（<）を含む文は拒否 (23514)", { body: `${T} <script>alert(1)</script>` }],
+            ["空の文は拒否 (23514)", { body: "   " }],
+            ["41字の文は拒否 (23514)", { body: T + "あ".repeat(41 - T.length) }],
+          ]) {
+            r = await ins(o);
+            check(label, r.error?.code === "23514", desc(r));
+          }
+          r = await ins({ body: T + "あ".repeat(40 - T.length), sort_order: 9003 });
+          check("ちょうど40字の文は登録できる", !!r.data?.[0]?.id, desc(r));
+          r = await a.from("notices").update({ link_url: "ftp://example.com" }).eq("id", n1).select("id");
+          check("あとから https:// 以外のリンク先に変えるのも拒否 (23514)", r.error?.code === "23514", desc(r));
+          r = await a.from("notices").update({ link_url: null, active: false, sort_order: 9005 }).eq("id", n1).select("id");
+          check("リンク先を外す・表示しない・並び順を変えるのは、管理者ならできる", !r.error && r.data?.length === 1, desc(r));
+
+          // 変更履歴
+          const au = (await a.from("audit_log").select("action, table_name, after").eq("table_name", "notices").eq("row_id", String(n1)).order("id")).data ?? [];
+          check("追加・変更が変更履歴（audit_log）に残る", au.length >= 2 && au[0].action === "insert" && au.some((x) => x.action === "update"), JSON.stringify(au.map((x) => x.action)));
+          r = await sb.from("audit_log").select("id").eq("table_name", "notices").limit(1);
+          check("変更履歴は一般の人には読めない", denied(r), desc(r));
+          r = await a.from("notices").delete().eq("id", n2).select("id");
+          check("管理者は削除できる", r.data?.length === 1, desc(r));
+        } finally {
+          await a.from("notices").delete().like("body", "\\_\\_TEST\\_\\_%");
+          const leftN = await a.from("notices").select("id").like("body", "\\_\\_TEST\\_\\_%");
+          check("テストのお知らせは、この節の最後に全部消した", !leftN.error && (leftN.data ?? []).length === 0, `${(leftN.data ?? []).length}件`);
         }
       }
     }
