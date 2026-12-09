@@ -102,13 +102,19 @@ async function pubPoint(page, room, time, open = PUB_OPEN) {
   const H = (a, b, k) => `${k}:${M(a)}-${M(b)}`;
   check("○△×の帯：部屋A（空き○・予約済×・駐車場なし△・予約不可×）", await bandsOf(1) === [H("10:00", "11:00", "free"), H("11:00", "12:30", "x"), H("12:30", "17:15", "free"), H("17:15", "18:45", "x"), H("18:45", "19:30", "warn"), H("19:30", "20:00", "free"), H("20:00", "21:00", "x")].join(" "), await bandsOf(1));
   check("○△×の帯：部屋B（メンテナンス・定期レッスンの前後の余白・予約不可は、まとめて×。駐車場なしは△）", await bandsOf(2) === [H("10:00", "11:00", "x"), H("11:00", "13:00", "free"), H("13:00", "16:00", "x"), H("16:00", "18:30", "free"), H("18:30", "19:30", "warn"), H("19:30", "21:00", "x")].join(" "), await bandsOf(2));
-  const marks = await page.locator("[data-track] [data-mark]").evaluateAll((els) => els.map((e) => ({ t: e.textContent, k: e.dataset.mark, band: e.parentElement.dataset.band })));
-  check("記号は、連続した帯ごとに1つだけ（○△×で、帯の数と同じ）。帯の種類と記号が合っている", marks.length === await page.locator("[data-track] [data-band]").count() && marks.every((m) => ({ free: "○", warn: "△", x: "×" })[m.k] === m.t && m.k === m.band), JSON.stringify(marks).slice(0, 120));
+  const marks = await page.locator("[data-track] [data-mark]").evaluateAll((els) => els.map((e) => ({ k: e.dataset.mark, band: e.parentElement.dataset.band, svg: !!e.querySelector("svg"), sw: e.querySelector("svg")?.getAttribute("stroke-width") })));
+  check("記号は、連続した帯ごとに1つだけ（帯の数と同じ）。SVG で、帯の種類と記号が合っている（○△は線の太さ2.6、×は2）", marks.length === await page.locator("[data-track] [data-band]").count() && marks.every((m) => m.svg && m.k === m.band && m.sw === (m.k === "x" ? "2" : "2.6")), JSON.stringify(marks).slice(0, 140));
+  const look = await page.locator('[data-track="1"] [data-band]').evaluateAll((els) => els.map((e) => ({ k: e.dataset.band, bg: getComputedStyle(e).backgroundColor, r: getComputedStyle(e).borderTopLeftRadius, h: e.getBoundingClientRect().height, fg: getComputedStyle(e).color })));
+  const rowH = await page.locator('[data-track="1"]').evaluate((e) => e.getBoundingClientRect().height);
+  check("帯は、行の中に浮いた角丸（10px）。行の上下に余白がある", look.every((x) => x.r === "10px" && x.h < rowH - 8), JSON.stringify(look[0]));
+  const gaps = await page.locator('[data-track="1"] [data-band]').evaluateAll((els) => els.slice(1).map((e, i) => e.getBoundingClientRect().left - els[i].getBoundingClientRect().right));
+  check("帯どうしの間に余白（2px）がある", gaps.length > 0 && gaps.every((g) => g >= 1.5), JSON.stringify(gaps));
+  check("色：空きは濃い緑・駐車場なしは黄色・予約不可は薄いグレー（空きが一番濃い）", (() => { const f = look.find((x) => x.k === "free"), w = look.find((x) => x.k === "warn"), x = look.find((x) => x.k === "x"); return f?.bg === "rgb(26, 154, 85)" && w?.bg === "rgb(246, 196, 69)" && x?.bg === "rgb(239, 239, 239)" && f.fg === "rgb(255, 255, 255)"; })(), JSON.stringify(look.map((x) => x.bg)));
   const text = (await page.locator("[data-timeline]").textContent()) ?? "";
   check("×の帯には、名前・時間・理由の文字を出さない（予約済・メンテナンス・店の都合・受付終了などの文字がない）", !/予約済|メンテナンス|店の都合|受付終了|予約不可/.test(text.replace(/[○△×]/g, "")), text.slice(0, 80));
   check("予約済のブロック（[data-item]）は出さない", await page.locator("[data-item]").count() === 0);
   check("帯は色だけでなく記号つき（role=img・名前つき）", await page.locator('[data-band="x"]').first().getAttribute("role") === "img");
-  check("15分ごとの細い線がある（背景の格子が15分＝20px）", (await page.locator('[data-track="1"]').evaluate((el) => getComputedStyle(el).backgroundSize)).includes("20px"));
+  check("帯の中に縦線はない。時間の目盛りは、1時間ごと（80px）のごく薄い線だけ（15分の線はなし）", (await page.locator('[data-track="1"]').evaluate((el) => getComputedStyle(el).backgroundSize)) === "80px 100%");
   check("1時間の幅は80px（変えていない）", Math.round(await page.locator('[data-track="1"]').evaluate((el) => el.getBoundingClientRect().width)) === (21 - 10) * 80);
   check("凡例が上に1行：「○ 空き　△ 部屋は空き・駐車場なし　× 予約不可」", ((await page.getByTestId("legend").textContent()) ?? "").replace(/\s/g, "") === "○空き△部屋は空き・駐車場なし×予約不可");
 
@@ -2707,7 +2713,7 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   const bands = (room) => page.locator(`[data-track="${room}"] [data-band]`).evaluateAll((els) => els.map((e) => `${e.dataset.band}:${e.dataset.bandStart}-${e.dataset.bandEnd}`).join(" "));
   const first = ((await bands(1)).split(" ")[0]);
   check("過ぎた時間（12:40より前）は、予約済みと同じ×の帯になる（受付開始は今から）", first.startsWith("x:600-") && Number(first.split("-")[1]) >= M("12:40"), first);
-  check("スマホ幅でも15分のマス（20px）のまま。×の記号がある", (await page.locator('[data-track="1"]').evaluate((el) => getComputedStyle(el).backgroundSize)).includes("20px") && await page.locator("[data-mark=x]").count() > 0);
+  check("スマホ幅でも、1時間の幅は80pxのまま（15分の線はなし）。×の記号がある", (await page.locator('[data-track="1"]').evaluate((el) => getComputedStyle(el).backgroundSize)) === "80px 100%" && await page.locator("[data-mark=x]").count() > 0);
   const p = await pubPoint(page, 1, "14:00");
   await page.mouse.click(p.x, p.y);
   await page.waitForTimeout(400);
@@ -2797,32 +2803,58 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   const { ctx, page } = await open({ viewport: { width: 380, height: 800 } }, "/", NOW, LESSON_INFO, (pg) => pg.route(/\/rest\/v1\/rooms/, (r) => r.fulfill({ json: rooms })));
   const nm = (await page.locator('[data-room="1"]').textContent()) ?? "";
   check("部屋名・常設楽器の半角カナは、表示で全角になる（ﾎｰﾙ → ホール、ｸﾞﾗﾝﾄﾞﾋﾟｱﾉ → グランドピアノ）", nm.includes("ホール") && nm.includes("グランドピアノ") && !/[\uFF61-\uFF9F]/.test(nm), nm);
-  // 帯の長さが2時間以内なら中央、2時間を超えるなら sticky（横スクロールで、見えている範囲の左端に残り、帯の外にはみ出さない）
+  // 帯の長さが2時間以内なら中央、2時間を超える帯は、見えている範囲のほぼ中央（帯の外にははみ出さない）
   const geo = () => page.evaluate(() => [...document.querySelectorAll('[data-track="1"] [data-band]')].map((b) => {
     const r = b.getBoundingClientRect(), m = b.querySelector("[data-mark]")?.getBoundingClientRect(), box = document.querySelector("[data-timeline]").getBoundingClientRect();
-    return { k: b.dataset.band, w: r.width, l: r.left, r: r.right, pos: b.querySelector("[data-mark]")?.dataset.markPos ?? null, mc: m ? (m.left + m.right) / 2 : null, ml: m?.left ?? null, mr: m?.right ?? null, boxL: box.left };
+    const lab = document.querySelector('[data-room="1"] > div:first-child').getBoundingClientRect().right;
+    return { k: b.dataset.band, w: r.width, l: r.left, r: r.right, pos: b.querySelector("[data-mark]")?.dataset.markPos ?? null, mc: m ? (m.left + m.right) / 2 : null, ml: m?.left ?? null, mr: m?.right ?? null, vl: Math.max(r.left, lab), vr: Math.min(r.right, box.right) };
   }));
   let g = await geo();
-  const med = g.filter((x) => x.w <= 160 && x.pos), lng = g.filter((x) => x.w > 160);
+  const med = g.filter((x) => x.w <= 162 && x.pos), lng = g.filter((x) => x.w > 162);
   check("2時間以内の帯は、記号が帯の中央にある", med.length > 0 && med.every((x) => Math.abs(x.mc - (x.l + x.r) / 2) < 2 && x.pos === "center"), JSON.stringify(med).slice(0, 160));
-  check("2時間を超える帯は、記号が sticky（長い帯の左端）", lng.length > 0 && lng.every((x) => x.pos === "sticky"), JSON.stringify(lng).slice(0, 160));
-  // 横にスクロール：長い帯の記号は、見えている範囲の左端（部屋名のすぐ右）に残り、帯の外へはみ出さない
-  await page.locator("[data-timeline]").evaluate((el) => { el.scrollLeft = 300; });
-  await page.waitForTimeout(200);
-  g = await geo();
-  const lg = g.find((x) => x.pos === "sticky");
-  const labelR = await page.locator('[data-room="1"] > div:first-child').evaluate((el) => el.getBoundingClientRect().right);
-  check("横にスクロールしても、長い帯の記号は、今見えている範囲の左端（部屋名の右）に残る", !!lg && lg.ml >= labelR - 1 && lg.ml <= labelR + 14, JSON.stringify(lg));
-  check("記号は帯の外にはみ出さない", g.filter((x) => x.pos).every((x) => x.ml >= x.l - 0.5 && x.mr <= x.r + 0.5));
-  await page.locator("[data-timeline]").evaluate((el) => { el.scrollLeft = el.scrollWidth; });
-  await page.waitForTimeout(200);
-  g = await geo();
-  check("右端までスクロールしても、記号は帯の中（右の端を越えない）", g.filter((x) => x.pos).every((x) => x.ml >= x.l - 0.5 && x.mr <= x.r + 0.5));
-  // 線：15分ごとは薄く、1時間ごとは少し濃い
-  const bgi = await page.locator('[data-track="1"]').evaluate((el) => getComputedStyle(el).backgroundImage);
-  const cols = [...bgi.matchAll(/rgb\((\d+), (\d+), (\d+)\)/g)].map((m) => Number(m[1]));
-  check("1時間ごとの線のほうが、15分ごとの線より濃い（15分ごとは薄い）", cols.length >= 2 && cols[0] < cols[1] && cols[1] >= 235, JSON.stringify(cols));
+  check("2時間を超える帯は、記号が「見えている範囲の中央」に置かれる", lng.length > 0 && lng.every((x) => x.pos === "visible-center" && Math.abs(x.mc - (x.vl + x.vr) / 2) < 14), JSON.stringify(lng).slice(0, 200));
+  for (const sx of [150, 300, 100000]) {
+    await page.locator("[data-timeline]").evaluate((el, v) => { el.scrollLeft = v; }, sx);
+    await page.waitForTimeout(250);
+    g = await geo();
+    const inside = g.filter((x) => x.pos).every((x) => x.ml >= x.l - 0.5 && x.mr <= x.r + 0.5);
+    const centered = g.filter((x) => x.pos === "visible-center" && x.vr - x.vl > 40).every((x) => Math.abs(x.mc - (x.vl + x.vr) / 2) < 14 || x.mr >= x.r - 0.5 || x.ml <= x.l + 0.5);
+    check(`横に ${sx === 100000 ? "右端まで" : sx + "px"} スクロールしても、長い帯の記号は見えている範囲のほぼ中央にあり、帯の外にはみ出さない`, inside && centered, JSON.stringify(g.filter((x) => x.pos === "visible-center")).slice(0, 200));
+  }
+  // 15分のマスは、なぞったときの強調で見せる
+  const tr = await pubPoint(page, 1, "14:00");
+  await page.mouse.click(tr.x, tr.y);
+  await page.waitForTimeout(400);
+  check("15分のマスの線は、選んだ範囲の強調の中にだけ出る（15分＝20px）", (await page.getByTestId("tl-preview").evaluate((el) => getComputedStyle(el).backgroundSize).catch(() => "")) === "20px 100%");
+  await closeSheet(page);
   await ctx.close();
+}
+
+
+// ───────── 一般の画面：お知らせの固定表示・時間軸の始まり ─────────
+{
+  console.log("--- 一般の画面：お知らせの固定・時間軸の始まり");
+  NOTICES = [{ id: 1, body: "固定のお知らせ", link_url: null, sort_order: 1, active: true, created_at: t("08:00") }];
+  // 平日は 10:00 開店、ほかの曜日は 9:30 開店（週でいちばん早い開店は 9:30 → 表の左端は 9:00 に切り下がる）
+  const hrs = [0, 1, 2, 3, 4, 5, 6].map((w) => ({ weekday: w, open_time: w === 5 ? "10:00:00" : "09:30:00", close_time: "21:00:00", is_closed: false }));
+  const { ctx, page } = await open({ viewport: { width: 380, height: 700 } }, "/", NOW, LESSON_INFO, (pg) => pg.route(/\/rest\/v1\/business_hours/, (r) => r.fulfill({ json: hrs })));
+  const bn = page.getByTestId("notice-banner");
+  const css = await bn.evaluate((el) => { const c = getComputedStyle(el); return { pos: c.position, top: c.top, z: Number(c.zIndex), h: el.getBoundingClientRect().height }; });
+  check("お知らせバナーは、position: sticky; top: 0。薄いまま（高さ60px未満）", css.pos === "sticky" && css.top === "0px" && css.h < 60, JSON.stringify(css));
+  check("重なり順：ダイアログ（z-50）より下、時間軸（z-20）より上", css.z > 20 && css.z < 50, String(css.z));
+  await page.evaluate(() => window.scrollTo(0, 400));
+  await page.waitForTimeout(200);
+  check("スクロールしても、画面の上端に出たまま", Math.abs((await bn.boundingBox()).y) < 1);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const first = await page.locator('[data-track="1"] [data-band]').first().getAttribute("data-band-start");
+  check("その日（金曜）の営業開始 10:00 から時間軸が始まる（週の最早の開店で切り下げた 9:00〜 の×は出ない）", Number(first) === 600, String(first));
+  await ctx.close();
+  // 別の日（土曜 28日）は 9:30 開店 → 9:30 から始まる。最初の時刻の目盛りは 10:00
+  const sat = await open({ viewport: { width: 380, height: 700 } }, "/", `2026-11-28T08:00:00+09:00`, LESSON_INFO, (pg) => pg.route(/\/rest\/v1\/business_hours/, (r) => r.fulfill({ json: hrs })));
+  const f2 = await sat.page.locator('[data-track="1"] [data-band]').first().getAttribute("data-band-start");
+  check("土曜は 9:30 開店 → 9:30 から時間軸が始まる（9:00〜9:30 の×はない）。最初の目盛りは 10:00", Number(f2) === 570, String(f2));
+  await sat.ctx.close();
+  NOTICES = [];
 }
 
 await browser.close();

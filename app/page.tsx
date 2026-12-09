@@ -75,7 +75,11 @@ export default function Home() {
   }, [load]);
 
   // 営業時間・予約不可枠
-  const { hoursOf, closedOf, range } = useShopCalendar(date ?? undefined, date ?? undefined);
+  const { hoursOf, closedOf, range: weekRange } = useShopCalendar(date ?? undefined, date ?? undefined);
+  // 時間軸は、その日の営業開始時刻から始める（週の中でいちばん早い開店で切り下げた時刻から始めると、営業時間外が×で残るため）
+  const dayHours = date ? hoursOf(date) : null;
+  const range = useMemo(() => (dayHours && dayHours.open > weekRange.open && dayHours.open < weekRange.close ? { open: dayHours.open, close: weekRange.close } : weekRange),
+    [dayHours?.open, weekRange]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   /** その部屋の「予約できない時間帯」（予約済・予約不可・メンテナンス・営業時間外・過ぎた時間） */
   const busyOf = useCallback((roomId: number): Busy[] => {
@@ -207,9 +211,9 @@ function Legend() {
   // 色だけに頼らず、記号を併記する（Timeline の帯と同じ色）
   return (
     <p className="mx-4 mb-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-neutral-700 md:mx-0" aria-label="表示の見かた" data-testid="legend">
-      <span><b className="mr-1 text-green-800">○</b>空き</span>
-      <span><b className="mr-1 text-yellow-800">△</b>部屋は空き・駐車場なし</span>
-      <span><b className="mr-1 text-neutral-600">×</b>予約不可</span>
+      <span><b className="mr-1 text-[#168a4a]">○</b>空き</span>
+      <span><b className="mr-1 text-[#b7791f]">△</b>部屋は空き・駐車場なし</span>
+      <span><b className="mr-1 text-neutral-400">×</b>予約不可</span>
     </p>
   );
 }

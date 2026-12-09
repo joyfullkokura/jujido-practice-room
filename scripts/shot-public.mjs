@@ -25,7 +25,7 @@ for (const [name, vp] of [["pc", { width: 1366, height: 800 }], ["sp", { width: 
   await page.route(/\/rest\/v1\/rooms/, (r) => r.fulfill({ json: ROOMS }));
   await page.route(/\/rest\/v1\/booked_slots/, (r) => r.fulfill({ json: SLOTS }));
   await page.route(/\/rest\/v1\/closures/, (r) => r.fulfill({ json: [{ id: 1, room_id: null, start_at: t("20:00"), end_at: t("21:00"), reason: "店の都合" }] }));
-  await page.route(/\/rest\/v1\/business_hours/, (r) => r.fulfill({ json: [] }));
+  await page.route(/\/rest\/v1\/business_hours/, (r) => r.fulfill({ json: [0,1,2,3,4,5,6].map((w) => ({ weekday: w, open_time: w === 5 ? "10:00:00" : "09:30:00", close_time: "21:00:00", is_closed: false })) }));
   await page.route(/\/rest\/v1\/notices/, (r) => r.fulfill({ json: NOTICES }));
   await page.route(/\/rest\/v1\/room_photos|storage/, (r) => r.fulfill({ json: [] }));
   await page.goto(url, { waitUntil: "networkidle" }); await page.waitForTimeout(1500);

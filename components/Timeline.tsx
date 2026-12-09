@@ -21,10 +21,19 @@ export type TLRow = {
 
 /** ○△×の帯の色と記号（色だけに頼らず、必ず記号を併記する） */
 const BAND = {
-  free: { bg: "rgba(34,160,80,0.16)", fg: "#166534", mark: "○", label: "空き" },
-  warn: { bg: "rgba(234,179,8,0.30)", fg: "#854d0e", mark: "△", label: "部屋は空き・駐車場なし" },
-  x: { bg: "rgba(115,115,115,0.20)", fg: "#525252", mark: "×", label: "予約不可" },
+  free: { bg: "#1a9a55", fg: "#ffffff", label: "空き" },                    // 濃い緑の帯に、白抜きの太い ○（空きが一番目立つ）
+  warn: { bg: "#f6c445", fg: "#6b4300", label: "部屋は空き・駐車場なし" },   // 黄色の帯に、太めの △
+  x: { bg: "#efefef", fg: "#bcbcbc", label: "予約不可" },                    // 薄いグレーの帯に、淡い ×
 } as const;
+const MARK_PX = 24;   // 記号の大きさ（px）
+
+/** ○△×の記号（SVG。線の太さは、○△が 2.6、× が 2） */
+function Mark({ kind }: { kind: "free" | "warn" | "x" }) {
+  const common = { width: MARK_PX, height: MARK_PX, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
+  if (kind === "free") return <svg {...common} strokeWidth={2.6}><circle cx="12" cy="12" r="7.5" /></svg>;
+  if (kind === "warn") return <svg {...common} strokeWidth={2.6}><path d="M12 4.8 20.4 19H3.6Z" /></svg>;
+  return <svg {...common} strokeWidth={2} width={18} height={18}><path d="M6 6l12 12M18 6 6 18" /></svg>;
+}
 
 /** 範囲の選び方。管理画面は既定（ほかの予約にかからなければ自由）、一般の画面は 30分〜3時間・営業時間内などのルールを渡す */
 export type PickRules = {
@@ -84,7 +93,7 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
   const { open, close } = range;
   const width = (close - open) * PX;
   const hoursList: number[] = [];
-  for (let m = open; m < close; m += 60) hoursList.push(m);
+  for (let m = Math.ceil(open / 60) * 60; m < close; m += 60) hoursList.push(m);
 
   const [drag, setDrag] = useState<{ roomId: number; span: Span } | null>(null);
   const g = useRef<{ roomId: number; anchor: number; x: number; y: number; type: string; moved: boolean } | null>(null);
@@ -101,6 +110,21 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
   // 今の時刻付近（または指定の時刻）まで自動で横スクロール
   const boxRef = useRef<HTMLDivElement>(null);
   const stacks = useMemo(() => (stackOverlaps ? new Map(rows.map((r) => [r.id, stackItems(r.items)])) : null), [rows, stackOverlaps]);
+  // 見えている範囲（予約表の中の座標。部屋名の列を除く）。長い帯の記号を、見えている範囲の中央に置くために使う
+  const [view, setView] = useState<{ l: number; r: number } | null>(null);
+  const hasBands = rows.some((r) => r.bands);
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box || !hasBands) return;
+    const upd = () => {
+      const lw = box.querySelector<HTMLElement>("[data-room] > div:first-child")?.offsetWidth ?? 0;
+      setView((v) => { const n = { l: Math.round(box.scrollLeft), r: Math.round(box.scrollLeft + box.clientWidth - lw) }; return v && v.l === n.l && v.r === n.r ? v : n; });
+    };
+    upd();
+    box.addEventListener("scroll", upd, { passive: true });
+    window.addEventListener("resize", upd);
+    return () => { box.removeEventListener("scroll", upd); window.removeEventListener("resize", upd); };
+  }, [hasBands, rows.length]);
   const [pull, setPull] = useState<{ dir: "next" | "prev"; shown: number; ready: boolean } | null>(null);   // 引っぱっている途中の表示
   const [slide, setSlide] = useState<"next" | "prev" | null>(null);   // 切り替えたときのスライド
   // 予約ブロックの移動（マウス）
@@ -322,20 +346,29 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
               data-track={row.id}
               style={{
                 width,
-                backgroundImage: `linear-gradient(to right, ${row.bands ? "#c4c4c4" : "#d4d4d4"} 1px, transparent 1px), linear-gradient(to right, ${row.bands ? "#efefef" : "#f0f0f0"} 1px, transparent 1px)`,
-                backgroundSize: `${QW * 4}px 100%, ${QW}px 100%`,
+                // 一般の画面（帯）は、1時間ごとのごく薄い線だけ（15分の線はなし。15分のマスは、押したときの強調で見せる）
+                ...(row.bands
+                  ? { backgroundImage: "linear-gradient(to right, #f1f1f1 1px, transparent 1px)", backgroundSize: `${QW * 4}px 100%`, backgroundPosition: `${((60 - (open % 60)) % 60) * PX}px 0` }
+                  : { backgroundImage: "linear-gradient(to right, #d4d4d4 1px, transparent 1px), linear-gradient(to right, #f0f0f0 1px, transparent 1px)", backgroundSize: `${QW * 4}px 100%, ${QW}px 100%` }),
               }}
               onPointerDown={down(row)} onPointerMove={move(row)} onPointerUp={up(row)} onPointerCancel={cancel} onClick={click(row)}
             >
               {row.bands && row.bands.map((b, i) => {
-                const w = (b.end - b.start) * PX, c = BAND[b.kind], long = b.end - b.start > 120;
+                const w = (b.end - b.start) * PX - 2, c = BAND[b.kind], long = b.end - b.start > 120;
+                const bl = (b.start - open) * PX + 1;
+                // 2時間を超える長い帯は、見えている範囲（横スクロール中）のほぼ中央に記号を置く（帯の外にははみ出さない）
+                let mx = (w - MARK_PX) / 2;
+                if (long && view) {
+                  const a = Math.max(bl, view.l), z = Math.min(bl + w, view.r);
+                  if (z > a) mx = Math.min(w - MARK_PX, Math.max(0, (a + z) / 2 - bl - MARK_PX / 2));
+                }
                 return (
                   <div key={`b${i}`} role="img" aria-label={c.label} data-band={b.kind} data-band-start={b.start} data-band-end={b.end}
-                    className="pointer-events-none absolute inset-y-0 flex items-center" style={{ left: (b.start - open) * PX, width: w, background: c.bg, color: c.fg, justifyContent: long ? "flex-start" : "center" }}>
-                    {/* 記号は、連続した帯ごとに1つだけ。30分未満の帯は省く。2時間以内の帯は中央。2時間を超える帯は、横にスクロールしても見えている範囲の左端（部屋名のすぐ右）に残る（帯の外にははみ出さない） */}
-                    {w >= 30 * PX && (
-                      <span aria-hidden data-mark={b.kind} data-mark-pos={long ? "sticky" : "center"} className={`text-[11px] font-bold leading-none md:text-sm ${long ? "sticky" : ""}`}
-                        style={long ? { left: "calc(var(--tl-label) + 6px)" } : undefined}>{c.mark}</span>
+                    className="pointer-events-none absolute inset-y-[7px] flex items-center overflow-hidden rounded-[10px]" style={{ left: bl, width: w, background: c.bg, color: c.fg, justifyContent: "center" }}>
+                    {/* 記号は、連続した帯ごとに1つだけ。30分未満の帯は省く。2時間以内の帯は中央 */}
+                    {w + 2 >= 30 * PX && (
+                      <span aria-hidden data-mark={b.kind} data-mark-pos={long ? "visible-center" : "center"} className="flex items-center justify-center"
+                        style={long ? { position: "absolute", left: mx, width: MARK_PX, height: MARK_PX } : { width: MARK_PX, height: MARK_PX }}><Mark kind={b.kind} /></span>
                     )}
                   </div>
                 );
@@ -400,7 +433,7 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
               )}
               {shown?.roomId === row.id && (
                 <div data-testid="tl-preview" className="pointer-events-none absolute inset-y-1 z-10 rounded-xs border-2 border-accent bg-accent-soft/70 px-1 text-[11px] font-semibold text-accent tabular-nums"
-                  style={{ left: (shown.span.start - open) * PX, width: (shown.span.end - shown.span.start) * PX }}>
+                  style={{ left: (shown.span.start - open) * PX, width: (shown.span.end - shown.span.start) * PX, ...(row.bands ? { backgroundImage: "linear-gradient(to right, rgba(47,85,196,0.35) 1px, transparent 1px)", backgroundSize: `${QW}px 100%` } : {}) }}>
                   {fmtMin(shown.span.start)}-{fmtMin(shown.span.end)}
                 </div>
               )}

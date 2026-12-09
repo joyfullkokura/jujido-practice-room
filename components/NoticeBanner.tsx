@@ -28,7 +28,7 @@ export default function NoticeBanner() {
   const href = safeLink(cur.link_url);
   const text = <span className="min-w-0 flex-1 text-sm font-semibold leading-snug text-neutral-900">{cur.body}</span>;
   return (
-    <section aria-label="お知らせ" data-testid="notice-banner" className="border-b border-accent/30 bg-accent-soft">
+    <section aria-label="お知らせ" data-testid="notice-banner" className="sticky top-0 z-30 border-b border-accent/30 bg-accent-soft">
       <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-2 md:px-8">
         <div key={cur.id} className="notice-fade flex min-w-0 flex-1 items-center" aria-live={n > 1 ? "off" : undefined} data-testid="notice-text">
           {href
