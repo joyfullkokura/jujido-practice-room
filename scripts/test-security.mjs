@@ -1250,7 +1250,7 @@ if (!has004) {
         const ids27 = [];
         const reg27 = async (course, s, e, o = {}) => { const x = await mk27(course, s, e, o); const l = (await a.from("lessons").select("id").eq("course", course)).data?.[0]?.id; if (l) ids27.push(l); return x; };
         const rowAt = async (lid, hm) => (await a.from("reservations").select("id, start_at, status").eq("lesson_id", lid).is("deleted_at", null)).data?.find((x) => Date.parse(x.start_at) === Date.parse(at(hm, d27)));
-        const lessonsAt = async (hm) => ((await a.from("reservations").select("id, lesson_id, start_at").eq("room_id", ROOM).is("deleted_at", null).not("status", "in", "(cancelled,released)").not("lesson_id", "is", null)).data ?? []).filter((x) => Date.parse(x.start_at) === Date.parse(at(hm, d27)));
+        const lessonsAt = async (hm) => ((await a.from("reservations").select("id, lesson_id, start_at").eq("room_id", ROOM).is("deleted_at", null).not("status", "in", "(cancelled,released)").not("lesson_id", "is", null).gte("start_at", at("00:00", d27)).lt("start_at", at("23:59", d27)).limit(1000)).data ?? []).filter((x) => Date.parse(x.start_at) === Date.parse(at(hm, d27)));
         const bad = (x) => x.error?.code === "23P01";
         const pk = Math.floor(lim / 2) + 1;   // 2件重ねると、合計 pk×2 台で上限を超える
 
