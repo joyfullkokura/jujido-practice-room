@@ -39,6 +39,7 @@ const ranges = async (room = ROOM) =>
 
 // 一般の予約の制限（先に取れる日数・接続元の件数）は、2099年の予約を大量に入れるテストのために、テストの間だけ緩める。最後に必ず元に戻す（cleanup）
 let savedLimits = null;
+let savedBuffer = null;   // 前後の余白（本番は5分）。これまでのテストは、15分単位の時刻で余白を確かめるので、テストの間だけ30分にして、最後に必ず元に戻す
 async function loosenLimits() {
   const e = process.env;
   if (!e.TEST_ADMIN_EMAIL) return;
@@ -49,6 +50,12 @@ async function loosenLimits() {
   if (cur.error) cur = await c.from("shop_settings").select("max_days_ahead, ip_limit_hour, ip_limit_day").eq("id", 1).maybeSingle();   // migration 025 の前
   if (cur.error || !cur.data) { console.log("⚠ migration 022 が未実行のため、予約の制限はなし"); await c.auth.signOut(); return; }
   savedLimits = cur.data;
+  const bf = await c.from("shop_settings").select("lesson_buffer_min").eq("id", 1).maybeSingle();
+  if (!bf.error && bf.data) {
+    // 前のテストが途中で止まって30分のまま残っていた場合に備えて、本番の値は 5 とみなす（店が別の値にしているときは、そのまま戻す）
+    savedBuffer = bf.data.lesson_buffer_min;
+    await c.from("shop_settings").update({ lesson_buffer_min: 30 }).eq("id", 1);
+  }
   const up = await c.from("shop_settings").update({ max_days_ahead: 36500, ip_limit_hour: 100000, ip_limit_day: 100000, ...("cancel_try_hour" in savedLimits ? { cancel_try_hour: 100000 } : {}) }).eq("id", 1);
   console.log(up.error ? `⚠ 予約の制限を緩められませんでした（${up.error.message}）` : "（テストの間だけ、一般の予約の制限を緩めています。最後に元に戻します）");
   await c.auth.signOut();
@@ -68,6 +75,11 @@ async function cleanup() {
     const rb = await c.from("shop_settings").update(want).eq("id", 1);
     const chk = (await c.from("shop_settings").select(Object.keys(want).join(", ")).eq("id", 1).single()).data;
     check("一般の予約の制限（先に取れる日数・接続元の件数）を、元の設定に戻した", !rb.error && JSON.stringify(chk) === JSON.stringify(want), JSON.stringify(chk));
+  }
+  if (savedBuffer != null) {
+    const rb2 = await c.from("shop_settings").update({ lesson_buffer_min: savedBuffer }).eq("id", 1);
+    const now2 = (await c.from("shop_settings").select("lesson_buffer_min").eq("id", 1).single()).data;
+    check("前後の余白の設定は、テストの前の値に戻した", !rb2.error && now2?.lesson_buffer_min === savedBuffer, JSON.stringify(now2));
   }
   // Storage の __TEST__/ のファイルは API で消す（SQL で行だけ消すと実体が残るため）
   const lst = await c.storage.from("room-photos").list("__TEST__", { limit: 1000 });
@@ -824,8 +836,8 @@ if (!has004) {
       check("もう一度呼んでも増えない（足りない分だけ作る）", (await countX()) === 53);
 
       // 設定
-      r = await a.from("shop_settings").update({ lesson_buffer_min: 20 }).eq("id", 1).select();
-      check("前後の余白は15分単位だけ (23514)", r.error?.code === "23514", desc(r));
+      r = await a.from("shop_settings").update({ lesson_buffer_min: 7 }).eq("id", 1).select();
+      check("前後の余白は5分単位だけ (23514)（7分は拒否）", r.error?.code === "23514", desc(r));
       r = await a.from("shop_settings").update({ parking_limit: 51 }).eq("id", 1).select();
       check("駐車場の上限は50台まで (23514)", r.error?.code === "23514", desc(r));
       r = await sb.from("shop_settings").select("parking_limit");
@@ -1341,6 +1353,163 @@ if (!has004) {
         // 後片づけ：この節の定期レッスンは終わらせ、一般貸出は取り消す（ほかのテストの台数・延長に影響させない）
         for (const id of ids27) await a.rpc("end_lesson", { p_id: id, p_from: d27 });
         if (rentId) await a.from("reservations").update({ status: "cancelled" }).eq("id", rentId).select("id");
+      }
+
+      // ───────── 029：前後の余白5分・台数をあとから変更・回の削除を3つから選ぶ。名前は __TEST__・2099年だけ ─────────
+      {
+        const probe29 = await a.rpc("set_lesson_parking", { p_reservation: -1, p_scope: "one", p_parking: 1, p_dry_run: true });
+        if (probe29.error?.code === "PGRST202") {
+          console.log("\n⚠ migration 029 が未実行のため、定期レッスンの余白5分・台数の変更・回の削除のテストはスキップ");
+        } else {
+          console.log("--- 定期レッスンの管理：余白5分・台数の変更・回の削除（migration 029）");
+          const d29 = plusD(98);
+          const dayOf = (iso) => new Date(Date.parse(iso) + 9 * 3600e3).toISOString().slice(0, 10);
+          const mkS = (course, s, e, o = {}, dry = false, horizon = 28, room = ROOM) => a.rpc("create_lesson", { p_fields: lf({ course, start_time: s, end_time: e, starts_on: d29, room_id: room, ...o }), p_dry_run: dry, p_horizon_days: horizon });
+          const sessOf = async (course) => {
+            const l = (await a.from("lessons").select("id, parking, ends_on, auto_extend").eq("course", course)).data?.[0];
+            const rows = l ? ((await a.from("reservations").select("id, start_at, parking, deleted_at, status").eq("lesson_id", l.id).order("start_at")).data ?? []) : [];
+            return { l, rows };
+          };
+          const setBuf = (m) => a.from("shop_settings").update({ lesson_buffer_min: m }).eq("id", 1).select("lesson_buffer_min");
+          const endedIds = [];
+          try {
+            // 1. 前後の余白は5分単位
+            r = await setBuf(5);
+            check("前後の余白を5分にできる（5分単位。0〜180分）", !r.error && r.data?.[0]?.lesson_buffer_min === 5, desc(r));
+            r = await setBuf(7);
+            check("7分は拒否 (23514)", r.error?.code === "23514", desc(r));
+            r = await setBuf(185);
+            check("185分（180分を超える）は拒否 (23514)", r.error?.code === "23514", desc(r));
+            r = await setBuf(30);
+            check("30分にも戻せる", !r.error, desc(r));
+
+            // 2. 余白を変えると、いま入っている定期レッスンの計算も、すぐ新しい余白になる（再計算の処理は要らない）
+            if (OTHER) {
+              await mkS("__T_29A__", "10:00", "11:00", { parking: pA }, false, 7);
+              endedIds.push((await sessOf("__T_29A__")).l?.id);
+              const probe = async () => (await mkS("__T_29P__", "11:15", "12:15", { parking: 5 }, true, 7, OTHER)).data?.find((x) => x.day === d29);
+              let pr = await probe();
+              check(`余白30分：10:00〜11:00 の定期（${pA}台）と、別の部屋の 11:15〜12:15（5台）は、余白が重なるので、上限（${lim}台）を超える警告が出る`, pr?.ok === true && (pr?.reason ?? "").startsWith(`駐車場が${lim}台を超えています`), JSON.stringify(pr));
+              await setBuf(5);
+              pr = await probe();
+              check("余白を5分にしたら、同じ予約の計算がすぐ変わる（余白が重ならないので、警告なし）。何も再計算しなくてよい", pr?.ok === true && pr?.reason == null, JSON.stringify(pr));
+              r = await sb.rpc("public_lesson_info", { p_from: d29, p_to: d29 });
+              check("一般画面向けの余白の帯も、5分になる（レッスンの前後に5分の帯）", !r.error && (r.data ?? []).some((x) => x.kind === "buffer" && x.room_id === ROOM && Date.parse(x.end_at) - Date.parse(x.start_at) === 5 * 60e3), desc(r));
+              await setBuf(30);
+              pr = await probe();
+              check("余白を30分に戻すと、また警告が出る（設定がそのまま計算に使われる）", (pr?.reason ?? "").startsWith("駐車場が"), JSON.stringify(pr));
+            }
+
+            // 3. 駐車場の台数を、あとから変更（この回のみ／この回以降／すべて）
+            await mkS("__T_29B__", "14:00", "15:00", { parking: 2 });
+            let { l: lB, rows: sB } = await sessOf("__T_29B__");
+            endedIds.push(lB?.id);
+            check("準備：定期レッスン（台数2）の5回ができた", lB && sB.length === 5 && sB.every((x) => x.parking === 2), String(sB.length));
+            const sp = (row, scope, n, dry = false) => a.rpc("set_lesson_parking", { p_reservation: row.id, p_scope: scope, p_parking: n, p_dry_run: dry });
+            r = await sp(sB[2], "one", 4, true);
+            check("確認だけ（この回のみ・4台）：対象1件・変わるのは1件。何も変わらない", !r.error && r.data?.[0]?.n_target === 1 && r.data?.[0]?.n_changed === 1 && (await sessOf("__T_29B__")).rows.every((x) => x.parking === 2), desc(r));
+            r = await sp(sB[2], "one", 4);
+            ({ l: lB, rows: sB } = await sessOf("__T_29B__"));
+            check("この回のみ：その回だけ4台。ほかの回と、定期レッスン本体の台数は、そのまま（2台）", !r.error && sB[2].parking === 4 && [0, 1, 3, 4].every((i) => sB[i].parking === 2) && lB.parking === 2, JSON.stringify(sB.map((x) => x.parking)));
+            r = await sp(sB[1], "from", 6, true);
+            check("確認だけ（この回以降・6台）：対象4件（2回目〜5回目）", r.data?.[0]?.n_target === 4 && r.data?.[0]?.first_day === dayOf(sB[1].start_at) && r.data?.[0]?.last_day === dayOf(sB[4].start_at), desc(r));
+            r = await sp(sB[1], "from", 6);
+            ({ l: lB, rows: sB } = await sessOf("__T_29B__"));
+            check("この回以降：2回目以降が6台。1回目はそのまま。定期レッスン本体の台数も6台になる（これから作る回も6台）", !r.error && sB[0].parking === 2 && [1, 2, 3, 4].every((i) => sB[i].parking === 6) && lB.parking === 6, JSON.stringify(sB.map((x) => x.parking)) + " lesson=" + lB?.parking);
+            await a.from("reservations").update({ status: "cancelled" }).eq("id", sB[4].id).select("id");
+            r = await sp(sB[0], "all", 3);
+            ({ l: lB, rows: sB } = await sessOf("__T_29B__"));
+            check("すべて：今日以降の予定・確定の回（キャンセルの回は除く）がすべて3台。キャンセルの回は6台のまま。定期レッスン本体も3台", !r.error && [0, 1, 2, 3].every((i) => sB[i].parking === 3) && sB[4].parking === 6 && lB.parking === 3, JSON.stringify(sB.map((x) => x.parking)));
+            r = await sp(sB[0], "all", lim + 1, true);
+            check(`上限（${lim}台）を超える ${lim + 1}台でも、確認は通り、超える回の数と最大の台数を返す（警告だけ）`, !r.error && r.data?.[0]?.n_over >= 1 && r.data?.[0]?.max_total >= lim + 1 && r.data?.[0]?.parking_limit === lim, desc(r));
+            r = await sp(sB[0], "all", lim + 1);
+            check("上限を超えても、変更できる（拒否しない）", !r.error && (await sessOf("__T_29B__")).rows.slice(0, 4).every((x) => x.parking === lim + 1), desc(r));
+            r = await sp(sB[0], "all", 3);
+            r = await sp(sB[0], "one", 21);
+            check("21台は拒否 (23514)", r.error?.code === "23514", desc(r));
+            r = await sp(sB[0], "some", 3);
+            check("範囲が one・from・all 以外は拒否 (P0001)", r.error?.code === "P0001", desc(r));
+            r = await a.from("reservations").insert({ room_id: ROOM, start_at: at("19:00", d29), end_at: at("20:00", d29), name: "__TEST__", category: "rental" }).select("id");
+            const rentId = r.data?.[0]?.id;
+            r = await sp({ id: rentId }, "one", 2);
+            check("定期レッスンの回ではない予約には使えない (P0001)", r.error?.code === "P0001", desc(r));
+            r = await sb.rpc("set_lesson_parking", { p_reservation: sB[0].id, p_scope: "one", p_parking: 2, p_dry_run: false });
+            check("一般の人は台数を変更できない", !!r.error, desc(r));
+            const { c: u29 } = await login(env.TEST_USER_EMAIL, env.TEST_USER_PASSWORD);
+            if ((await u29.rpc("is_admin")).data === false) {
+              r = await u29.rpc("set_lesson_parking", { p_reservation: sB[0].id, p_scope: "one", p_parking: 2, p_dry_run: false });
+              check("管理者でないユーザーは台数を変更できない（管理者だけが使えます）", !!r.error && /管理者だけ/.test(r.error.message), desc(r));
+              r = await u29.rpc("delete_lesson_sessions", { p_reservation: sB[0].id, p_scope: "one", p_include_past: false, p_dry_run: false });
+              check("管理者でないユーザーは回を削除できない（管理者だけが使えます）", !!r.error && /管理者だけ/.test(r.error.message), desc(r));
+              check("管理者でないユーザーが呼んでも、何も削除・変更されていない", (await sessOf("__T_29B__")).rows.every((x) => x.deleted_at === null));
+            }
+            await u29.auth.signOut();
+            r = await sb.rpc("delete_lesson_sessions", { p_reservation: sB[0].id, p_scope: "one", p_include_past: false, p_dry_run: false });
+            check("一般の人は回を削除できない", !!r.error, desc(r));
+            const auP = (await a.from("audit_log").select("action, after").eq("table_name", "reservations").eq("row_id", String(sB[2].id))).data ?? [];
+            check("台数の変更は変更履歴（audit_log）に残る（その回の parking が、4 → 6 → 3 と変わった記録）", auP.filter((x) => x.action === "update" && x.after?.parking != null).length >= 3, JSON.stringify(auP.map((x) => x.after?.parking)));
+            const auL = (await a.from("audit_log").select("action, after").eq("table_name", "lessons").eq("row_id", String(lB.id))).data ?? [];
+            check("定期レッスン本体の台数の変更も、変更履歴に残る", auL.filter((x) => x.action === "update" && x.after?.parking != null).length >= 2, JSON.stringify(auL.map((x) => x.after?.parking)));
+
+            // 4. 回の削除を3つから選ぶ
+            await mkS("__T_29C__", "08:00", "09:00", { parking: pA });
+            let { l: lC, rows: sC } = await sessOf("__T_29C__");
+            check("準備：削除の確認用の定期レッスン（5回）ができた", lC && sC.length === 5, String(sC.length));
+            const probeC = async () => (await mkS("__T_29Q__", "08:00", "09:00", { parking: 5 }, true, 28, OTHER ?? ROOM)).data ?? [];
+            const warnOn = (rows, day) => (rows.find((x) => x.day === day)?.reason ?? "").startsWith("駐車場が");
+            if (OTHER) {
+              const before = await probeC();
+              check("削除の前：その回と同じ時間の別の部屋（5台）には、駐車場の警告が出る（押さえが効いている）", warnOn(before, dayOf(sC[2].start_at)) && warnOn(before, dayOf(sC[1].start_at)));
+            }
+            const dl = (row, scope, past = false, dry = false) => a.rpc("delete_lesson_sessions", { p_reservation: row.id, p_scope: scope, p_include_past: past, p_dry_run: dry });
+            r = await dl(sC[2], "one", false, true);
+            check("確認だけ（この回のみ）：消える1件・残る0件・日付（その回の日）。何も消えない", !r.error && r.data?.[0]?.n_delete === 1 && r.data?.[0]?.n_keep === 0 && r.data?.[0]?.first_day === dayOf(sC[2].start_at) && r.data?.[0]?.last_day === dayOf(sC[2].start_at) && (await sessOf("__T_29C__")).rows.every((x) => x.deleted_at === null), desc(r));
+            r = await dl(sC[2], "one");
+            ({ l: lC, rows: sC } = await sessOf("__T_29C__"));
+            check("この回のみ：その回だけが削除（論理削除・deleted_at）される。ほかの回・定期レッスンは、そのまま（終了にならない）", !r.error && sC[2].deleted_at !== null && [0, 1, 3, 4].every((i) => sC[i].deleted_at === null) && lC.ends_on === null && lC.auto_extend === true, JSON.stringify(sC.map((x) => x.deleted_at !== null)));
+            if (OTHER) {
+              const after = await probeC();
+              check("消した回の駐車場の押さえも一緒になくなる：その日は警告が消え、ほかの日は警告が出たまま", !warnOn(after, dayOf(sC[2].start_at)) && warnOn(after, dayOf(sC[1].start_at)) && warnOn(after, dayOf(sC[3].start_at)));
+            }
+            const auD = (await a.from("audit_log").select("action, after").eq("table_name", "reservations").eq("row_id", String(sC[2].id))).data ?? [];
+            check("削除は変更履歴（audit_log）に残る（deleted_at の更新）", auD.some((x) => x.action === "update" && x.after?.deleted_at), JSON.stringify(auD.map((x) => x.action)));
+            r = await dl(sC[2], "one", false, true);
+            check("削除済みの回は、もう選べない (P0001)", r.error?.code === "P0001", desc(r));
+            r = await dl(sC[3], "from", false, true);
+            check("確認だけ（この回以降）：消える2件（4回目・5回目）と日付の範囲", !r.error && r.data?.[0]?.n_delete === 2 && r.data?.[0]?.first_day === dayOf(sC[3].start_at) && r.data?.[0]?.last_day === dayOf(sC[4].start_at), desc(r));
+            r = await dl(sC[3], "from");
+            ({ l: lC, rows: sC } = await sessOf("__T_29C__"));
+            check("この回以降：その回とそれ以降が削除される。定期レッスンは、その前の日で終わり、自動の延長も止まる", !r.error && sC[3].deleted_at !== null && sC[4].deleted_at !== null && sC[0].deleted_at === null && sC[1].deleted_at === null
+              && lC.auto_extend === false && lC.ends_on === new Date(Date.parse(dayOf(sC[3].start_at) + "T00:00:00Z") - 864e5).toISOString().slice(0, 10), `ends_on=${lC.ends_on}`);
+
+            // 会場費の請求がある月の回は、削除せずに残す
+            await mkS("__T_29D__", "13:00", "14:00", { parking: 0 }, false, 63);
+            let { l: lD, rows: sD } = await sessOf("__T_29D__");
+            const mon = (row) => dayOf(row.start_at).slice(0, 7);
+            const M = mon(sD[0]);
+            check("準備：10回の定期レッスンができた（月をまたぐ）", sD.length === 10 && new Set(sD.map(mon)).size >= 2, `${sD.length}件 / ${[...new Set(sD.map(mon))].join(",")}`);
+            r = await a.rpc("generate_lesson_bills", { p_month: `${M}-01` });
+            check("その月（" + M + "）の会場費の請求ができる", !r.error && (await a.from("lesson_bills").select("id").eq("lesson_id", lD.id).eq("month", `${M}-01`)).data?.length === 1, desc(r));
+            const billed = sD.filter((x) => mon(x) === M), free = sD.filter((x) => mon(x) !== M);
+            r = await dl(billed[0], "one", false, true);
+            check("請求がある月の回は、「この回のみ」でも削除できない：消える0件・残る1件・残る月（" + M + "）", !r.error && r.data?.[0]?.n_delete === 0 && r.data?.[0]?.n_keep === 1 && r.data?.[0]?.keep_months === M, desc(r));
+            r = await dl(sD[0], "all", false, true);
+            check(`すべて（確認だけ）：請求がある月の ${billed.length}件は残り、ほかの ${free.length}件が消える。過去の回はない（過去 0件）`, !r.error && r.data?.[0]?.n_keep === billed.length && r.data?.[0]?.n_delete === free.length && r.data?.[0]?.n_past_free === 0 && r.data?.[0]?.keep_months === M, desc(r));
+            r = await dl(sD[0], "all", true, true);
+            check("過去も含める指定でも、請求がある月の回は残る（過去の回がなければ、件数は同じ）", r.data?.[0]?.n_keep === billed.length && r.data?.[0]?.n_delete === free.length, desc(r));
+            r = await dl(sD[0], "all");
+            ({ l: lD, rows: sD } = await sessOf("__T_29D__"));
+            check("すべて：請求がある月の回は削除されずに残り、ほかの月の回は削除される。定期レッスンは終了（自動の延長が止まる）", !r.error && sD.filter((x) => mon(x) === M).every((x) => x.deleted_at === null) && sD.filter((x) => mon(x) !== M).every((x) => x.deleted_at !== null) && lD.auto_extend === false, JSON.stringify(sD.map((x) => [mon(x), x.deleted_at !== null])));
+            r = await dl(billed[0], "one");
+            check("請求がある月の回を「この回のみ」で削除しても、残ったまま（エラーにはならない）", !r.error && (await sessOf("__T_29D__")).rows.find((x) => x.id === billed[0].id)?.deleted_at === null, desc(r));
+            if (rentId) await a.from("reservations").update({ deleted_at: new Date().toISOString() }).eq("id", rentId).select("id");
+            r = await dl({ id: rentId }, "one", false, true);
+            check("定期レッスンの回ではない予約には使えない (P0001)", r.error?.code === "P0001", desc(r));
+          } finally {
+            await setBuf(30);
+            for (const id of endedIds.filter(Boolean)) await a.rpc("end_lesson", { p_id: id, p_from: d29 });
+          }
+        }
       }
 
       // ───────── 単発の「通常レッスン」の駐車場の台数（migration 018）。テストデータは __TEST__・2099年だけ ─────────

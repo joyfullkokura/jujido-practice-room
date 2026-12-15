@@ -34,6 +34,7 @@ Next.js 16 (App Router) + Supabase + Tailwind CSS。本番: https://jujido-pract
 27. `supabase/migrations/026_public_config_cancel_deadline.sql` … 一般の画面向けの設定（public_config）に、取り消せる期限を足す
 28. `supabase/migrations/027_lesson_overlap_and_parking_warning.sql` … 同じ部屋・同じ時間に、定期レッスンを2件まで重ねられる（3件目・定期レッスン以外との重なりは今までどおり拒否。排他制約＋トリガー）、駐車場の上限は拒否せず警告だけ（計算は今のまま）
 29. `supabase/migrations/028_notices.sql` … 一般の予約画面の一番上に出す「お知らせ」（notices：一般は表示するものだけ読める・書き込みは管理者だけ・https のリンクのみ・文は40字まで・変更履歴に残る）
+30. `supabase/migrations/029_lesson_scope_edit_delete.sql` … 前後の余白を5分単位に（本番は 30 → 5）、定期レッスンの駐車場の台数をあとから変更・回の削除を「この回のみ／この回以降／すべて」から選ぶ（会場費の請求がある月の回は残す）
 
 管理者の追加（SQL Editor）: `insert into admins (user_id) select id from auth.users where email = '…' on conflict do nothing;`
 

@@ -1334,7 +1334,7 @@ async function trackPoint(page, room, time) {
   console.log("--- 管理画面：定期レッスンの回の台数は読み取りだけ");
   await page.locator('[data-item="4"]').click();
   await page.waitForTimeout(400);
-  check("定期レッスンの1回では、台数は表示だけ（「定期レッスンのタブで設定します」）", await dlg.getByLabel("駐車場の台数").count() === 0 && ((await dlg.textContent()) ?? "").includes("駐車場 5台") && ((await dlg.textContent()) ?? "").includes("定期レッスンのタブで設定します"));
+  check("定期レッスンの1回では、台数の欄は直接は出ず、「駐車場 5台」と「台数を変更…」ボタンが出る（範囲を選んで変える）", await dlg.getByLabel("駐車場の台数").count() === 0 && ((await dlg.textContent()) ?? "").includes("駐車場 5台") && await dlg.getByTestId("change-parking").count() === 1);
   await ctx.close();
 }
 
@@ -3011,6 +3011,111 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   check("下部バーの予約ボタンで、予約できる（13:00〜14:30・2人）", body.p_start_at === t("13:00") && body.p_end_at === t("14:30") && body.p_people === 2 && body.p_name === "固定バー テスト");
   await page.waitForTimeout(500);
   check("完了画面は今までどおり（ご予約内容・閉じる）。下部バーは出ない", ((await dlg.textContent()) ?? "").includes("ご予約内容") && await dlg.getByTestId("booking-bar").count() === 0);
+  await ctx.close();
+}
+
+
+// ───────── 定期レッスンの回：削除を3つから選ぶ・駐車場の台数をあとから変更（migration 029） ─────────
+{
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  console.log("--- 管理画面：定期レッスンの回の削除（3つから選ぶ）・台数の変更");
+  const edit = page.getByRole("dialog").first();
+  const openLesson = async () => { await page.locator('[data-item="4"]').click(); await page.waitForTimeout(400); };
+  await openLesson();
+  const del = page.getByRole("dialog", { name: "定期レッスンの回を削除" });
+  const par = page.getByRole("dialog", { name: "駐車場の台数を変更" });
+  check("定期レッスンの回の編集に、「削除…（この回のみ／この回以降／すべて）」が出る（従来の「削除」ボタンは出ない）。一般貸出の予約は従来のまま", await edit.getByTestId("delete-lesson").count() === 1 && await edit.getByRole("button", { name: "削除", exact: true }).count() === 0);
+  // 削除のダイアログ
+  await edit.getByTestId("delete-lesson").click();
+  await page.waitForTimeout(500);
+  const radios = await del.getByRole("radio").evaluateAll((els) => els.map((e) => ({ v: e.value, c: e.checked })));
+  const labels = await del.getByTestId("scope-picker").locator("label").allTextContents();
+  check("3つから選べる：この回のみ／この回以降／すべて（最初は「この回のみ」）", radios.map((r) => r.v).join() === "one,from,all" && radios[0].c && labels[0].startsWith("この回のみ") && labels[1].startsWith("この回以降") && labels[2].startsWith("すべて"), JSON.stringify(radios));
+  const sum = async () => (((await del.getByTestId("scope-summary").textContent().catch(() => "")) ?? "").trim());
+  await page.waitForTimeout(300);
+  check("11月は会場費の請求がある月：「この回のみ」は削除できる回がなく、残る件数（1件・11月）を出す。削除ボタンは押せない", (await sum()).includes("削除できる回がありません") && ((await del.textContent()) ?? "").includes("会場費の請求がある月（11月）の回 1件は、請求の元になっているので、削除されずに残ります") && await del.getByTestId("scope-confirm").isDisabled());
+  await del.locator('input[value="from"]').check();
+  await page.waitForTimeout(400);
+  check("「この回以降」：消える件数と日付の範囲を出す（「この回以降 4件（12/4〜12/25）を削除します。」）。11月の1件は残る", (await sum()).startsWith("この回以降 4件（12/4〜12/25）を削除します。") && ((await del.textContent()) ?? "").includes("1件は、請求の元になっている"), await sum());
+  check("確認に「その回の駐車場の押さえ（台数）も、一緒になくなります」と出る", (await sum()).includes("駐車場の押さえ（台数）も、一緒になくなります"));
+  await del.getByTestId("scope-confirm").click();
+  await page.waitForTimeout(500);
+  const dc = page.scopeCalls.filter((c) => c.name === "delete_lesson_sessions");
+  check("「削除する」で delete_lesson_sessions が、範囲 from・過去は含めず・実行（p_dry_run=false）で呼ばれる。そのあと編集画面も閉じる", dc.at(-1).p_scope === "from" && dc.at(-1).p_include_past === false && dc.at(-1).p_dry_run === false && dc.at(-1).p_reservation === 4 && dc.some((c) => c.p_dry_run === true) && await page.getByRole("dialog").count() === 0, JSON.stringify(dc.at(-1)));
+  // 「すべて」：既定は今日以降。過去を消すのは、チェックを入れたときだけ
+  page.scopeMock.billed = [];
+  await openLesson();
+  await edit.getByTestId("delete-lesson").click();
+  await del.locator('input[value="all"]').check();
+  await page.waitForTimeout(500);
+  check("「すべて」：既定は今日以降の回だけ（5件）。過去の回があるので、「過去の回も削除する（過去 3件）」のチェックが出る（最初は外れている）", (await sum()).startsWith("すべて 5件（11/27〜12/25）を削除します。") && (await sum()).includes("今日以降の回だけ") && await del.getByTestId("scope-past").count() === 1 && !(await del.getByTestId("scope-past").locator("input").isChecked()) && ((await del.getByTestId("scope-past").textContent()) ?? "").includes("過去 3件"), await sum());
+  await del.getByTestId("scope-past").locator("input").check();
+  await page.waitForTimeout(500);
+  check("チェックを入れると、過去も含めて 8件（11/6〜12/25）になる。サーバーには p_include_past=true で聞く", (await sum()).startsWith("すべて 8件（11/6〜12/25）を削除します。") && page.scopeCalls.at(-1).p_include_past === true, await sum());
+  await del.locator('input[value="from"]').check();
+  await page.waitForTimeout(400);
+  check("「この回以降」に切り替えると、過去のチェックは消える（この回以降は、これからの回）", await del.getByTestId("scope-past").count() === 0 && page.scopeCalls.at(-1).p_include_past === false);
+  // サーバーが断ったとき：ポップアップ
+  await page.route(/\/rest\/v1\/rpc\/delete_lesson_sessions/, (r) => r.request().postDataJSON().p_dry_run === false ? r.fulfill({ status: 403, json: { code: "42501", message: "denied" } }) : r.fallback());
+  await del.getByTestId("scope-confirm").click();
+  await page.waitForTimeout(500);
+  check("DB が断ったときは、ポップアップ「削除できませんでした」が出る", ((await page.getByRole("alertdialog").getByRole("heading").textContent().catch(() => "")) ?? "") === "削除できませんでした");
+  await page.getByRole("alertdialog").getByRole("button", { name: "閉じる" }).click();
+  await page.unroute(/\/rest\/v1\/rpc\/delete_lesson_sessions/);
+  await del.getByRole("button", { name: "やめる" }).click();
+  await page.waitForTimeout(400);
+  // 台数の変更
+  await edit.getByTestId("change-parking").click();
+  await page.waitForTimeout(500);
+  check("「台数を変更…」で、台数の入力と、同じ3つの範囲の選び方（この回のみ／この回以降／すべて）が出る", await par.getByRole("radio").count() === 3 && await par.getByLabel("駐車場の台数").inputValue() === "5");
+  await par.getByLabel("駐車場の台数").fill("3");
+  await page.waitForTimeout(400);
+  const psum = async () => (((await par.getByTestId("scope-summary").textContent().catch(() => "")) ?? "").trim());
+  check("「この回のみ」・3台：1件（11/27）の駐車場を3台にする。警告は出ない", (await psum()).startsWith("この回のみ 1件（11/27）の駐車場を 3台にします。") && await par.getByText(/台を超えています/).count() === 0, await psum());
+  await par.locator('input[value="from"]').check();
+  await par.getByLabel("駐車場の台数").fill("8");
+  await page.waitForTimeout(500);
+  check("「この回以降」・8台：5件（11/27〜12/25）。上限（9台）を超える回があれば、黄色の注意（止めない）が出て、変更ボタンは押せる", (await psum()).startsWith("この回以降 5件（11/27〜12/25）の駐車場を 8台にします。")
+    && ((await par.textContent()) ?? "").includes("駐車場が9台を超えています（最大12台）。超える回は 5件あります。注意だけで、変更はできます。") && await par.getByTestId("scope-confirm").isEnabled() && await page.getByRole("alertdialog").count() === 0, await psum());
+  await par.locator('input[value="all"]').check();
+  await page.waitForTimeout(400);
+  check("「すべて」：今日以降の回すべて。サーバーには範囲 all・8台で聞く", (await psum()).startsWith("すべて 5件") && page.scopeCalls.at(-1).p_scope === "all" && page.scopeCalls.at(-1).p_parking === 8 && page.scopeCalls.at(-1).p_dry_run === true);
+  await par.getByTestId("scope-confirm").click();
+  await page.waitForTimeout(500);
+  const pc = page.scopeCalls.filter((c) => c.name === "set_lesson_parking").at(-1);
+  check("「変更する」で set_lesson_parking が、範囲 all・8台・実行（p_dry_run=false）で呼ばれる。編集画面も閉じる", pc.p_scope === "all" && pc.p_parking === 8 && pc.p_dry_run === false && pc.p_reservation === 4 && await page.getByRole("dialog").count() === 0, JSON.stringify(pc));
+  // 一般貸出など、定期レッスンの回でない予約は、今までの削除のまま
+  await page.locator('[data-item="1"]').click();
+  await page.waitForTimeout(400);
+  check("一般貸出の予約には、今までどおり「削除」ボタン（1件だけ削除）があり、範囲を選ぶ削除・台数の変更は出ない", await page.getByRole("dialog").getByRole("button", { name: "削除", exact: true }).count() === 1 && await page.getByTestId("delete-lesson").count() === 0 && await page.getByTestId("change-parking").count() === 0);
+  await ctx.close();
+}
+
+// ───────── 前後の余白は5分単位（設定・一般画面の帯） ─────────
+{
+  console.log("--- 前後の余白：5分単位");
+  const shorts = bandsCalc([{ start: 17 * 60, end: 17 * 60 + 5 }, { start: 15 * 60 + 55, end: 16 * 60 }], [{ start: 18 * 60 + 25, end: 19 * 60 + 5 }], 10 * 60, 21 * 60);
+  check("余白5分の帯は、15分のマスに外側へ広げる（17:00〜17:05 → 17:00〜17:15。15:55〜16:00 → 15:45〜16:00。選べるマスと帯が合う）。駐車場なし（18:25〜19:05）も 18:15〜19:15", shorts.some((b) => b.kind === "x" && b.start === 17 * 60 && b.end === 17 * 60 + 15) && shorts.some((b) => b.kind === "x" && b.start === 15 * 60 + 45 && b.end === 16 * 60) && shorts.some((b) => b.kind === "warn" && b.start === 18 * 60 + 15 && b.end === 19 * 60 + 15), JSON.stringify(shorts.map((b) => [b.kind, b.start, b.end])));
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  await page.getByRole("button", { name: "設定", exact: true }).click();
+  await page.getByRole("navigation", { name: "設定の項目" }).getByRole("button", { name: "定期レッスン", exact: true }).click();
+  await page.waitForTimeout(500);
+  await page.getByLabel("定期レッスンの前後の余白（分）").fill("7");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  check("前後の余白は5分単位だけ（7分は画面で止める）", ((await page.getByRole("alert").first().textContent()) ?? "").includes("5分単位"));
+  let body = null;
+  page.on("request", (r) => { if (/shop_settings/.test(r.url()) && r.method() === "PATCH") body = r.postDataJSON(); });
+  await page.getByLabel("定期レッスンの前後の余白（分）").fill("5");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.waitForTimeout(400);
+  check("5分で保存できる。保存後の説明に「再計算は要りません」が出る", body?.lesson_buffer_min === 5 && ((await page.locator("main").textContent()) ?? "").includes("再計算は要りません"), JSON.stringify(body));
+  check("余白の入力は5分刻み（step=5）", (await page.getByLabel("定期レッスンの前後の余白（分）").getAttribute("step")) === "5");
   await ctx.close();
 }
 

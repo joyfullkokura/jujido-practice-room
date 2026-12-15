@@ -20,7 +20,11 @@ const merge = (xs: Span[]): Span[] => {
  * 隣り合う同じ種類の帯は1つにまとめる（記号は、連続した帯ごとに1つ）
  */
 export function bandsOf(blocked: Span[], parking: Span[], open: number, close: number): Band[] {
-  const clip = (s: Span): Span | null => { const a = Math.max(s.start, open), b = Math.min(s.end, close); return b > a ? { start: a, end: b } : null; };
+  // 余白が5分などのとき、15分のマスの途中で帯が切れないよう、予約できない時間・駐車場なしの時間は、15分のマスに外側へ広げる（選べるマスと帯を合わせる）
+  const clip = (s: Span): Span | null => {
+    const a = Math.max(Math.floor(s.start / 15) * 15, open), b = Math.min(Math.ceil(s.end / 15) * 15, close);
+    return b > a ? { start: a, end: b } : null;
+  };
   const xs = merge(blocked.map(clip).filter((s): s is Span => !!s));
   const ps = merge(parking.map(clip).filter((s): s is Span => !!s));
   const out: Band[] = [];

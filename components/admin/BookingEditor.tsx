@@ -8,6 +8,7 @@ import { CATEGORIES, CATEGORY_KEYS, PAYMENTS, PAYMENT_KEYS, STATUSES, STATUS_KEY
 import { DEFAULT_LESSON_SETTINGS, describe, explain, fetchHallExtras, fetchLessonSettings, fmtStamp, quotePrice, sourceLabel, yen, type HallExtra, type LessonSettings, type Quote, type ReservationRow, type RoomRow } from "@/lib/admin";
 import { countsParking, parkingPeak, parkingRuns } from "@/lib/shopRow";
 import { blockersOf } from "@/lib/overlap";
+import LessonScopeDialog from "@/components/admin/LessonScopeDialog";
 import BottomSheet from "@/components/BottomSheet";
 import TeacherSelect from "@/components/admin/TeacherSelect";
 import type { MoveTarget } from "@/components/admin/MoveSessionSheet";
@@ -63,6 +64,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
   const isLessonSession = !!d.lesson_id && d.category === "lesson";
   const [paymentTouched, setPaymentTouched] = useState(!!initial.id);
   const [error, setError] = useState("");
+  const [scopeUi, setScopeUi] = useState<"delete" | "parking" | null>(null);   // 定期レッスンの回の「削除」「台数の変更」（範囲を選ぶダイアログ）
   const [saving, setSaving] = useState(false);
   const [master, setMaster] = useState<HallExtra[]>([]);
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -302,7 +304,10 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
           </Field>
           <Field label="受付担当">{text("staff", 40)}</Field>
           {d.category === "lesson" && (d.lesson_id ? (
-            <p className="col-span-2 self-end pb-2 text-sm">駐車場 <b className="tabular-nums">{d.parking}台</b><span className="block text-xs text-neutral-500">定期レッスンのタブで設定します</span></p>
+            <div className="col-span-2 flex flex-wrap items-center gap-3 self-end pb-1" data-testid="lesson-parking">
+              <p className="text-sm">駐車場 <b className="tabular-nums">{d.parking}台</b></p>
+              {d.id != null && <Button className="h-10" data-testid="change-parking" onClick={() => setScopeUi("parking")}>台数を変更…</Button>}
+            </div>
           ) : (
             <Field label="駐車場の台数" hint={`前後${cfg.lesson_buffer_min}分も含めて、駐車場の合計が上限（${cfg.parking_limit}台）を超えると、警告を出します（保存はできます）`}>
               <input aria-label="駐車場の台数" type="number" min={0} max={20} inputMode="numeric" value={d.parking}
@@ -401,7 +406,10 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
           {!isNew && initial.status !== "cancelled" && (
             <Button variant="danger" className="md:ml-auto" onClick={() => quick({ status: "cancelled" }, `${initial.name} さんの予約をキャンセル扱いにしますか？`)}>キャンセル扱い</Button>
           )}
-          {!isNew && (
+          {!isNew && d.lesson_id && d.category === "lesson" && (
+            <Button variant="danger" data-testid="delete-lesson" onClick={() => setScopeUi("delete")}>削除…（この回のみ／この回以降／すべて）</Button>
+          )}
+          {!isNew && !(d.lesson_id && d.category === "lesson") && (
             <Button variant="danger" onClick={() => quick({ deleted_at: new Date().toISOString() }, "この予約を削除しますか？\n予約表・一覧・集計から消えます（通常は「キャンセル扱い」を使ってください）。")}>削除</Button>
           )}
           {!isNew && d.series_id && (
@@ -409,6 +417,10 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
           )}
         </div>
       </form>
+      {scopeUi && d.id != null && d.lesson_id && (
+        <LessonScopeDialog mode={scopeUi} reservationId={d.id} name={d.name} date={d.date} parking={d.parking}
+          onClose={() => setScopeUi(null)} onDone={() => { setScopeUi(null); onSaved(d.date); }} />
+      )}
     </BottomSheet>
   );
 }
