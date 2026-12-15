@@ -89,7 +89,7 @@ export default function DayTab({ rooms, staff, pick, onPickUsed, onVenueFees }: 
     closed: closedOf(room.id, date),
     items: active.filter((r) => r.room_id === room.id).map((r) => {
       const d = describe(r);
-      return { id: r.id, start: d.start, end: d.end, color: CATEGORIES[r.category]?.color ?? "#6b6b6b",
+      return { id: r.id, start: d.start, end: d.end, step: r.lesson_id != null ? 5 : 15, color: CATEGORIES[r.category]?.color ?? "#6b6b6b",
         tentative: r.status === "tentative", used: r.status === "used",
         title: r.name, sub: [r.teacher && `${r.teacher}先生`, r.course, r.school].filter(Boolean).join("・") };
     }),

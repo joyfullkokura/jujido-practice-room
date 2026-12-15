@@ -7,18 +7,14 @@ import { fail } from "@/components/FailDialog";
 import BottomSheet from "@/components/BottomSheet";
 import { Notice } from "@/components/ui";
 import { explain } from "@/lib/admin";
+import { nowJST } from "@/lib/date";
+import { rangeText } from "@/lib/scope";
 
 export type Scope = "one" | "from" | "all";
-type DeleteInfo = { n_delete: number; n_keep: number; n_past_free: number; first_day: string | null; last_day: string | null; keep_months: string };
+type DeleteInfo = { n_delete: number; n_keep: number; n_past_free: number; first_day: string | null; last_day: string | null; keep_months: string; unpaid_months: string };
 type ParkingInfo = { n_target: number; n_changed: number; n_over: number; max_total: number; parking_limit: number; first_day: string | null; last_day: string | null };
 
-const md = (d: string, withYear: boolean) => (withYear ? `${Number(d.slice(0, 4))}/` : "") + `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
-/** 日付の範囲：1日だけなら「12/22」、複数なら「12/22〜2/9」（年をまたぐときは年つき） */
-export function rangeText(first: string | null, last: string | null): string {
-  if (!first) return "";
-  const y = !!last && first.slice(0, 4) !== last.slice(0, 4);
-  return !last || last === first ? md(first, false) : `${md(first, y)}〜${md(last, y)}`;
-}
+const mdShort = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
 
 const LABEL: Record<Scope, string> = { one: "この回のみ", from: "この回以降", all: "すべて" };
 
@@ -36,12 +32,14 @@ export function ScopePicker({ value, onChange, hints }: { value: Scope; onChange
   );
 }
 
-export default function LessonScopeDialog({ mode, reservationId, name, date, parking, onClose, onDone }: {
+export default function LessonScopeDialog({ mode, reservationId, name, date, parking, onClose, onDone, onVenueFees }: {
   mode: "delete" | "parking";
   reservationId: number; name: string; date: string; parking: number;
   onClose: () => void;
   /** 実行できたあと（画面の読み直しなど） */
   onDone: () => void;
+  /** 売上 → 会場費（定期レッスン）を、その月（YYYY-MM）で開く（未収の請求がある月の回を消すとき、リンクに使う） */
+  onVenueFees?: (month: string) => void;
 }) {
   const [scope, setScope] = useState<Scope>("one");
   const [past, setPast] = useState(false);
@@ -79,8 +77,9 @@ export default function LessonScopeDialog({ mode, reservationId, name, date, par
 
   const di = isDel ? (info as DeleteInfo | null) : null, pi = !isDel ? (info as ParkingInfo | null) : null;
   const target = di ? di.n_delete : pi ? pi.n_target : 0;
-  const range = rangeText((di ?? pi)?.first_day ?? null, (di ?? pi)?.last_day ?? null);
+  const range = rangeText((di ?? pi)?.first_day ?? null, (di ?? pi)?.last_day ?? null, Number(nowJST().date.slice(0, 4)));
   const keepMonths = di?.keep_months ? di.keep_months.split(",").map((m) => `${Number(m.slice(5, 7))}月`).join("・") : "";
+  const unpaid = di?.unpaid_months ? di.unpaid_months.split(",") : [];   // 未収の会場費の請求がある月（その月の回を消すとき、請求は自動では変わらないと知らせる）
   const valid = isDel ? true : Number.isInteger(n) && n >= 0 && n <= 20;
 
   return (
@@ -97,7 +96,7 @@ export default function LessonScopeDialog({ mode, reservationId, name, date, par
       <div className="space-y-4 pt-1 pb-4">
         <div>
           <h2 className="text-xl font-bold">{isDel ? "定期レッスンの回を削除" : "駐車場の台数を変更"}</h2>
-          <p className="mt-1 text-sm text-neutral-600">{name}（{md(date, false)} の回）</p>
+          <p className="mt-1 text-sm text-neutral-600">{name}（{mdShort(date)} の回）</p>
         </div>
         {!isDel && (
           <label className="block">
@@ -124,7 +123,22 @@ export default function LessonScopeDialog({ mode, reservationId, name, date, par
           </p>
         )}
         {!!info && isDel && !!di && di.n_keep > 0 && (
-          <Notice tone="warn">会場費の請求がある月（{keepMonths}）の回 {di.n_keep}件は、請求の元になっているので、削除されずに残ります。</Notice>
+          <Notice tone="warn">入金済みの会場費の請求がある月（{keepMonths}）の回 {di.n_keep}件は、請求の元になっているので、削除されずに残ります。</Notice>
+        )}
+        {!!info && isDel && !!di && di.n_delete > 0 && unpaid.length > 0 && (
+          <div className="space-y-2 border-l-2 border-amber-500 bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="scope-unpaid">
+            {unpaid.map((m) => (
+              <p key={m}>{Number(m.slice(5, 7))}月の会場費の請求は作成済みです。回数が変わる場合は、売上 → 会場費で金額を直してください。（請求は自動では変わりません）</p>
+            ))}
+            {onVenueFees && (
+              <div className="flex flex-wrap gap-2">
+                {unpaid.map((m) => (
+                  <button key={m} type="button" data-testid="scope-venue-link" onClick={() => onVenueFees(m)}
+                    className="h-10 rounded-sm border border-amber-600 bg-white px-3 text-sm font-semibold text-amber-900">売上 → 会場費（{Number(m.slice(5, 7))}月）を開く</button>
+                ))}
+              </div>
+            )}
+          </div>
         )}
         {!!info && !isDel && pi && (
           <p className="border-l-2 border-accent bg-accent-soft px-3 py-2 text-[15px] font-semibold tabular-nums" data-testid="scope-summary">

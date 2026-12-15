@@ -93,8 +93,10 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qKey, room?.is_hall]);
 
-  const starts = useMemo(() => { const a = []; for (let m = range.open; m < range.close; m += 15) a.push(m); return a; }, [range]);
-  const ends = useMemo(() => { const a = []; for (let m = d.start + 15; m <= Math.max(range.close, d.start + 15); m += 15) a.push(m); return a; }, [d.start, range]);
+  // 時刻のリスト：定期レッスンの回だけ5分刻み（それ以外は15分刻み）
+  const step = d.lesson_id ? 5 : 15;
+  const starts = useMemo(() => { const a = []; for (let m = range.open; m < range.close; m += step) a.push(m); return a; }, [range, step]);
+  const ends = useMemo(() => { const a = []; for (let m = d.start + step; m <= Math.max(range.close, d.start + step); m += step) a.push(m); return a; }, [d.start, range, step]);
 
   // 注意（保存はできるもの）と、重なり（DB が拒否するもの）
   const warnings: string[] = [];
@@ -243,7 +245,7 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
           </Field>
           <Field label="開始">
             <select aria-label="開始時刻" value={d.start} className={`${inputCls} tabular-nums`}
-              onChange={(e) => { const s = Number(e.target.value); set({ start: s, end: Math.max(s + 15, s + (d.end - d.start)) }); }}>
+              onChange={(e) => { const s = Number(e.target.value); set({ start: s, end: Math.max(s + step, s + (d.end - d.start)) }); }}>
               {starts.map(opt)}
             </select>
           </Field>
@@ -419,7 +421,8 @@ export default function BookingEditor({ initial, rooms, others, hoursOf, closedO
       </form>
       {scopeUi && d.id != null && d.lesson_id && (
         <LessonScopeDialog mode={scopeUi} reservationId={d.id} name={d.name} date={d.date} parking={d.parking}
-          onClose={() => setScopeUi(null)} onDone={() => { setScopeUi(null); onSaved(d.date); }} />
+          onClose={() => setScopeUi(null)} onDone={() => { setScopeUi(null); onSaved(d.date); }}
+          onVenueFees={onVenueFees ? (m) => { setScopeUi(null); onClose(); onVenueFees(m); } : undefined} />
       )}
     </BottomSheet>
   );

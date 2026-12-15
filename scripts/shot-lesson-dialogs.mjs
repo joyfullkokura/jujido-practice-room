@@ -17,7 +17,7 @@ for (const [name, vp] of [["pc", { width: 1366, height: 900 }], ["sp", { width: 
   await page.screenshot({ path: `screenshots/lesson-delete-from-${name}.png` });
   await del.getByRole("button", { name: "やめる" }).click(); await page.waitForTimeout(300);
   await page.keyboard.press("Escape"); await page.waitForTimeout(400);
-  page.scopeMock.billed = [];
+  page.scopeMock.bills = {};
   await open();
   await page.getByTestId("delete-lesson").click(); await page.waitForTimeout(500);
   await del.locator('input[value="all"]').check(); await page.waitForTimeout(300);

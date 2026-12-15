@@ -7,7 +7,7 @@ import type { Band } from "@/lib/bands";
 import { zen } from "@/lib/zen";
 
 /** 1本の予約ブロック */
-export type TLItem = Span & { id: number; color: string; tentative: boolean; used: boolean; title: string; sub: string };
+export type TLItem = Span & { id: number; color: string; tentative: boolean; used: boolean; title: string; sub: string; /** マウスで動かすときの吸い付く単位（分）。既定は15。定期レッスンの回は5 */ step?: number };
 export type TLRow = {
   id: number; name: string; note?: string; badge?: string;
   items: TLItem[];
@@ -137,7 +137,8 @@ export default function Timeline({ rows, range, hours, now, selection, onPick, o
       // 横：動かした分を15分単位に。日をまたがない（0:00〜24:00 の中、見えている範囲の中）
       const dmin = (ev.clientX - sx + (box.scrollLeft - sl)) / PX;
       const lo = Math.min(open, it.start), hi = Math.max(close - dur, it.start);
-      const start = Math.max(lo, Math.min(hi, it.start + Math.round(dmin / 15) * 15));
+      const stp = it.step ?? 15;
+      const start = Math.max(lo, Math.min(hi, it.start + Math.round(dmin / stp) * stp));
       return { roomId, span: { start, end: start + dur } };
     };
     const move = (ev: PointerEvent) => {

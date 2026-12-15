@@ -58,8 +58,8 @@ export default function MoveSessionSheet({ target: t, rooms, onClose, onDone }: 
         </div>
         <Field label="日付"><input type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} className={`${inputCls} tabular-nums`} /></Field>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="開始"><TimeSelect label="臨時の開始時刻" value={start} onChange={(m) => { setStart(m); setEnd(Math.max(m + 15, m + (end - start))); }} from={6 * 60} to={23 * 60 + 45} /></Field>
-          <Field label="終了"><TimeSelect label="臨時の終了時刻" value={end} onChange={setEnd} from={6 * 60 + 15} to={24 * 60} /></Field>
+          <Field label="開始"><TimeSelect label="臨時の開始時刻" value={start} onChange={(m) => { setStart(m); setEnd(Math.max(m + 5, m + (end - start))); }} from={6 * 60} to={23 * 60 + 55} step={5} /></Field>
+          <Field label="終了"><TimeSelect label="臨時の終了時刻" value={end} onChange={setEnd} from={6 * 60 + 5} to={24 * 60} step={5} /></Field>
         </div>
         <Field label="部屋">
           <select aria-label="臨時の部屋" value={room} onChange={(e) => setRoom(Number(e.target.value))} className={inputCls}>

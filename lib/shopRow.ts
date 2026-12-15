@@ -31,11 +31,11 @@ export type Run = { start: number; end: number; lesson: number; visit: number };
 export const DEFAULT_STAY = 60;   // 在店時間を入れていない来店予定の車は、来店時刻から60分いるものとして目安に数える
 export const NEAR = 1;            // 上限まであと NEAR 台以内（上限が9台なら8台以上）を「近い」として強調する
 
-/** 定期レッスンの回（前後の余白を含めた時間と台数）と来店予定の車から、15分ごとの台数を求め、同じ台数の続きを1つにまとめる */
+/** 定期レッスンの回（前後の余白を含めた時間と台数）と来店予定の車から、5分ごとの台数を求め、同じ台数の続きを1つにまとめる */
 export function parkingRuns(lessons: { start: number; end: number; cars: number }[], visits: { at: number; stay: number | null; cars: number }[]): Run[] {
-  const n = 96, L = Array(n).fill(0), V = Array(n).fill(0);
+  const G = 5, n = (24 * 60) / G, L = Array(n).fill(0), V = Array(n).fill(0);   // 5分ごと（定期レッスンの時刻・余白5分に合わせる）
   const add = (arr: number[], s: number, e: number, cars: number) => {
-    for (let i = Math.max(0, Math.floor(s / 15)); i < Math.min(n, Math.ceil(e / 15)); i++) arr[i] += cars;
+    for (let i = Math.max(0, Math.floor(s / G)); i < Math.min(n, Math.ceil(e / G)); i++) arr[i] += cars;
   };
   for (const l of lessons) add(L, l.start, l.end, l.cars);
   for (const v of visits) if (v.cars > 0) add(V, v.at, v.at + (v.stay ?? DEFAULT_STAY), v.cars);
@@ -43,8 +43,8 @@ export function parkingRuns(lessons: { start: number; end: number; cars: number 
   for (let i = 0; i < n; i++) {
     if (L[i] + V[i] === 0) continue;
     const last = out.at(-1);
-    if (last && last.end === i * 15 && last.lesson === L[i] && last.visit === V[i]) last.end = (i + 1) * 15;
-    else out.push({ start: i * 15, end: (i + 1) * 15, lesson: L[i], visit: V[i] });
+    if (last && last.end === i * G && last.lesson === L[i] && last.visit === V[i]) last.end = (i + 1) * G;
+    else out.push({ start: i * G, end: (i + 1) * G, lesson: L[i], visit: V[i] });
   }
   return out;
 }

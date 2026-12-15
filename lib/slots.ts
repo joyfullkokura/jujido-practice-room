@@ -38,7 +38,9 @@ export function busyList(opts: {
     if (opts.hours.close < 24 * 60) out.push({ start: opts.hours.close, end: 24 * 60, kind: "hours" });
   }
   if (opts.earliest > 0) out.push({ start: 0, end: Math.min(opts.earliest, 24 * 60), kind: "past" });
-  return out;
+  // 定期レッスンは5分単位の時刻もある（10:35 終了＋余白5分＝10:40 など）。一般の予約は15分単位なので、予約できない時間は15分の区切りに外側へ広げる
+  // （例：10:35 まで＋余白5分なら、10:45 から選べる）。名前・理由などはそのまま
+  return out.map((b) => ({ ...b, start: Math.floor(b.start / STEP) * STEP, end: Math.min(24 * 60, Math.ceil(b.end / STEP) * STEP) }));
 }
 
 const overlaps = (b: { start: number; end: number }, s: number, e: number) => b.start < e && s < b.end;

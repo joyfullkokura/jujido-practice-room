@@ -5,6 +5,7 @@ import { openAdmin, SHOP, mockPhotos, mockMail, OB, RESERVATIONS, R } from "./mo
 import { LINE_ADD_URL, lineHref, perPerson } from "../lib/shop.ts";
 import { bandsOf as bandsCalc } from "../lib/bands.ts";
 import { zen } from "../lib/zen.ts";
+import { rangeText } from "../lib/scope.ts";
 
 const url = process.argv[2] ?? "http://localhost:3000";
 const DAY = "2026-11-27";
@@ -3046,7 +3047,7 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   const dc = page.scopeCalls.filter((c) => c.name === "delete_lesson_sessions");
   check("「削除する」で delete_lesson_sessions が、範囲 from・過去は含めず・実行（p_dry_run=false）で呼ばれる。そのあと編集画面も閉じる", dc.at(-1).p_scope === "from" && dc.at(-1).p_include_past === false && dc.at(-1).p_dry_run === false && dc.at(-1).p_reservation === 4 && dc.some((c) => c.p_dry_run === true) && await page.getByRole("dialog").count() === 0, JSON.stringify(dc.at(-1)));
   // 「すべて」：既定は今日以降。過去を消すのは、チェックを入れたときだけ
-  page.scopeMock.billed = [];
+  page.scopeMock.bills = {};
   await openLesson();
   await edit.getByTestId("delete-lesson").click();
   await del.locator('input[value="all"]').check();
@@ -3117,6 +3118,170 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
   check("5分で保存できる。保存後の説明に「再計算は要りません」が出る", body?.lesson_buffer_min === 5 && ((await page.locator("main").textContent()) ?? "").includes("再計算は要りません"), JSON.stringify(body));
   check("余白の入力は5分刻み（step=5）", (await page.getByLabel("定期レッスンの前後の余白（分）").getAttribute("step")) === "5");
   await ctx.close();
+}
+
+
+// ───────── 請求のある月の回の削除・日付の年・定期レッスンの5分単位・無期限（migration 030） ─────────
+{
+  console.log("--- 回の削除：請求のある月・年つきの日付");
+  check("日付の範囲：今年の中だけなら年なし（12/4〜12/25）、1日だけは12/22", rangeText("2026-12-04", "2026-12-25", 2026) === "12/4〜12/25" && rangeText("2026-12-22", "2026-12-22", 2026) === "12/22");
+  check("日付の範囲：今年でない年（来年など）にかかるときは、両端に年を付ける（2027/1/5〜2027/12/14）。1日だけでも年つき", rangeText("2027-01-05", "2027-12-14", 2026) === "2027/1/5〜2027/12/14" && rangeText("2027-03-02", "2027-03-02", 2026) === "2027/3/2" && rangeText("2026-12-20", "2027-02-01", 2026) === "2026/12/20〜2027/2/1");
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  const edit = page.getByRole("dialog").first();
+  const del = page.getByRole("dialog", { name: "定期レッスンの回を削除" });
+  const par = page.getByRole("dialog", { name: "駐車場の台数を変更" });
+  const openLesson = async () => { await page.locator('[data-item="4"]').click(); await page.waitForTimeout(400); await edit.getByTestId("delete-lesson").click(); await page.waitForTimeout(500); };
+  const sum = async () => (((await del.getByTestId("scope-summary").textContent().catch(() => "")) ?? "").trim());
+  // 未収の請求がある月の回は、削除できる。黄色の注意とリンクを出す
+  page.scopeMock.bills = { "2026-11": "unpaid", "2026-12": "unpaid" };
+  await openLesson();
+  await page.waitForTimeout(300);
+  check("未収の請求がある月（11月）の回も、「この回のみ」で削除できる（削除ボタンが押せる）", (await sum()).startsWith("この回のみ 1件（11/27）を削除します。") && await del.getByTestId("scope-confirm").isEnabled());
+  const un = ((await del.getByTestId("scope-unpaid").textContent().catch(() => "")) ?? "");
+  check("黄色の注意：「11月の会場費の請求は作成済みです。回数が変わる場合は、売上 → 会場費で金額を直してください。」＋会場費の画面へのリンク。請求は自動では変えない", un.includes("11月の会場費の請求は作成済みです。回数が変わる場合は、売上 → 会場費で金額を直してください。") && un.includes("請求は自動では変わりません") && await del.getByTestId("scope-venue-link").count() === 1 && await page.getByRole("alertdialog").count() === 0);
+  await del.getByTestId("scope-venue-link").click();
+  await page.waitForTimeout(500);
+  check("リンクを押すと、削除の画面と編集画面を閉じて、売上 → 会場費（定期レッスン）の11月が開く", await page.getByRole("dialog").count() === 0 && (await page.getByRole("button", { name: "会場費（定期レッスン）", exact: true }).getAttribute("aria-pressed")) === "true");
+  // 入金済みの月だけ残る・未収の月は消せる（両方出る）
+  await page.getByRole("button", { name: "予約表", exact: true }).click();
+  await page.waitForTimeout(500);
+  page.scopeMock.bills = { "2026-11": "paid", "2026-12": "unpaid" };
+  await openLesson();
+  await del.locator('input[value="from"]').check();
+  await page.waitForTimeout(500);
+  const all1 = ((await del.textContent()) ?? "");
+  check("この回以降：入金済みの11月の回1件は残る（入金済みと明記）。未収の12月の4件は消える対象で、12月の請求の注意が出る", (await sum()).startsWith("この回以降 4件（12/4〜12/25）を削除します。") && all1.includes("入金済みの会場費の請求がある月（11月）の回 1件は、請求の元になっているので、削除されずに残ります") && all1.includes("12月の会場費の請求は作成済みです"));
+  check("11月（入金済み）の回だけの「この回のみ」は、削除できる回がない（残る）", await (async () => { await del.locator('input[value="one"]').check(); await page.waitForTimeout(400); return (await sum()).includes("削除できる回がありません") && await del.getByTestId("scope-confirm").isDisabled() && await del.getByTestId("scope-unpaid").count() === 0; })());
+  // 年つきの日付（来年にかかるとき）
+  page.scopeMock.yearShift = 1;
+  await del.locator('input[value="from"]').check();
+  await page.waitForTimeout(500);
+  check("削除：来年にかかるときは、年つきで「この回以降 4件（2027/12/4〜2027/12/25）を削除します。」", (await sum()).startsWith("この回以降 4件（2027/12/4〜2027/12/25）を削除します。"), await sum());
+  await del.getByRole("button", { name: "やめる" }).click();
+  await page.waitForTimeout(300);
+  await edit.getByTestId("change-parking").click();
+  await page.waitForTimeout(500);
+  await par.locator('input[value="from"]').check();
+  await page.waitForTimeout(500);
+  check("台数の変更も、年つき：「この回以降 5件（2027/11/27〜2027/12/25）の駐車場を 5台にします。」", (((await par.getByTestId("scope-summary").textContent()) ?? "").trim()).startsWith("この回以降 5件（2027/11/27〜2027/12/25）の駐車場を"), ((await par.getByTestId("scope-summary").textContent()) ?? ""));
+  page.scopeMock.yearShift = 0;
+  await par.locator('input[value="all"]').check(); await par.locator('input[value="from"]').check();
+  await page.waitForTimeout(500);
+  check("今年の中だけなら、年は付かない（11/27〜12/25）", (((await par.getByTestId("scope-summary").textContent()) ?? "").trim()).includes("（11/27〜12/25）"));
+  await ctx.close();
+}
+
+{
+  console.log("--- 定期レッスン：5分単位・期間（無期限／終了日）");
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  await openAdmin(page, url);
+  await page.getByRole("button", { name: "定期レッスン", exact: true }).click();
+  await page.waitForTimeout(500);
+  const dlg = page.getByRole("dialog");
+  const items = page.getByRole("list", { name: "定期レッスン一覧" }).locator("li");
+  const badges = await items.evaluateAll((els) => els.map((e) => ({ t: e.textContent, endless: e.textContent.includes("無期限") })));
+  check("一覧：終了日がなく自動延長がある定期には「無期限」のバッジが出る（終了日がある定期には出ない）", badges.some((b) => b.endless) && badges.filter((b) => b.t.includes("終了 ")).every((b) => !b.endless), JSON.stringify(badges.map((b) => b.endless)));
+  await page.getByRole("button", { name: "定期レッスンを登録", exact: true }).click();
+  await page.waitForTimeout(400);
+  const optVals = async (label) => dlg.getByLabel(label, { exact: true }).locator("option").evaluateAll((os) => os.map((o) => Number(o.value)));
+  const so = await optVals("開始時刻"), eo = await optVals("終了時刻");
+  check("開始・終了の時刻は5分刻みで選べる（16:05・16:35・16:55 などがある）", [965, 995, 1015].every((m) => so.includes(m)) && [965, 1015].every((m) => eo.includes(m)) && so.every((m) => m % 5 === 0));
+  check("期間：「無期限」が最初から選ばれていて、説明文が出る（「無期限：常に1年先まで、自動で予定が入ります。やめるときは「この定期を終了」か、削除の「この回以降」を使います。」）。終了日の欄は出ない",
+    await dlg.getByRole("radio", { name: "無期限" }).isChecked() && ((await dlg.getByTestId("term-note").textContent()) ?? "").trim() === "無期限：常に1年先まで、自動で予定が入ります。やめるときは「この定期を終了」か、削除の「この回以降」を使います。" && await dlg.getByLabel("終了日", { exact: true }).count() === 0);
+  await dlg.getByLabel("生徒名（必須）").fill("5分 テスト");
+  await dlg.getByLabel("会場費（円）").fill("3000");
+  await dlg.getByLabel("開始時刻", { exact: true }).selectOption(String(10 * 60 + 5));
+  await dlg.getByLabel("終了時刻", { exact: true }).selectOption(String(10 * 60 + 35));
+  let req = page.waitForRequest((r) => /rpc\/create_lesson/.test(r.url()));
+  await dlg.getByRole("button", { name: "1年分を確認" }).click();
+  let f = (await req).postDataJSON().p_fields;
+  check("5分単位で登録できる：10:05〜10:35 がそのまま送られる。無期限は ends_on なし（null）・自動延長あり", f.start_time === "10:05" && f.end_time === "10:35" && f.ends_on === null && f.auto_extend === true, JSON.stringify(f).slice(0, 200));
+  await page.waitForTimeout(300);
+  // 終了日を決める
+  await dlg.getByRole("radio", { name: "終了日を決める" }).check();
+  check("「終了日を決める」を選ぶと、終了日の欄が出る（説明文は消える）", await dlg.getByLabel("終了日", { exact: true }).count() === 1 && await dlg.getByTestId("term-note").count() === 0);
+  await dlg.getByRole("button", { name: "1年分を確認" }).click();
+  check("終了日が空のままでは進めない：「終了日を入れてください」", await dlg.getByText(/終了日を入れてください/).count() === 1);
+  await dlg.getByLabel("終了日", { exact: true }).fill("2027-03-31");
+  req = page.waitForRequest((r) => /rpc\/create_lesson/.test(r.url()));
+  await dlg.getByRole("button", { name: "1年分を確認" }).click();
+  f = (await req).postDataJSON().p_fields;
+  check("終了日を決めると、ends_on が送られる（2027-03-31）", f.ends_on === "2027-03-31", JSON.stringify(f).slice(0, 160));
+  await closeSheet(page);
+  // 編集：期間が見える
+  const endedLi = items.filter({ hasText: "終了 " }).first();
+  if (await endedLi.count()) {
+    await endedLi.locator("button").first().click();
+    await page.waitForTimeout(400);
+    check("編集：終了日がある定期は「終了日を決める」が選ばれ、日付が入っている。「無期限」に切り替えられる", await dlg.getByRole("radio", { name: "終了日を決める" }).isChecked() && (await dlg.getByLabel("終了日", { exact: true }).inputValue()) !== "");
+    let up = page.waitForRequest((r) => /rpc\/update_lesson/.test(r.url()));
+    await dlg.getByRole("radio", { name: "無期限" }).check();
+    if (!(await dlg.getByLabel("会場費（円）").inputValue())) await dlg.getByLabel("会場費（円）").fill("100");
+    await dlg.getByRole("button", { name: "保存", exact: true }).click();
+    const u = (await up).postDataJSON();
+    check("編集で「無期限」にして保存すると、ends_on は null・自動延長あり（update_lesson）", u.p_fields.ends_on === null && u.p_fields.auto_extend === true, JSON.stringify(u.p_fields).slice(0, 160));
+  }
+  await ctx.close();
+}
+
+{
+  console.log("--- 管理画面：5分単位の回の位置・幅・ドラッグ");
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo" });
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(NOW));
+  const les = R(3, "10:35", "11:20", "5分 生徒", { category: "lesson", payment: "free", status: "confirmed", lesson_id: 1, parking: 0 });
+  const ref = R(3, "10:00", "10:30", "基準 点検", { category: "maint", payment: "free" });
+  const rent = R(2, "15:00", "16:00", "一般 貸出", { payment: "paid" });
+  await openAdmin(page, url, { reservations: [...RESERVATIONS, les, ref, rent] });
+  const PXM = 20 / 15;
+  const bb = async (id) => page.locator(`[data-item="${id}"]`).boundingBox();
+  const a = await bb(ref.id), b = await bb(les.id);
+  check("5分単位の回（10:35〜11:20）が、正しい位置（基準の 10:00 から 35分＝46.7px）・幅（45分＝60px）で描かれる", Math.abs(b.x - a.x - 35 * PXM) < 1.5 && Math.abs(b.width - (45 * PXM - 2)) < 1.5, `dx=${(b.x - a.x).toFixed(1)} w=${b.width.toFixed(1)}`);
+  const ghost = page.getByTestId("move-ghost");
+  const drag = async (id, dx) => {
+    const r = await bb(id), x = r.x + r.width / 2, y = r.y + r.height / 2;
+    await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + 12, y, { steps: 2 }); await page.mouse.move(x + dx, y, { steps: 6 });
+    const t = (await ghost.textContent().catch(() => "")) ?? "";
+    await page.keyboard.press("Escape"); await page.mouse.up(); await page.waitForTimeout(300);
+    return t;
+  };
+  const tL = await drag(les.id, 14);
+  check("ドラッグの吸い付き：定期レッスンの回は5分単位（10:35 を約14px＝10.5分動かすと、10分 → 10:45-11:30）", tL.includes("10:45-11:30"), tL);
+  const tR = await drag(rent.id, 14);
+  check("一般貸出などは、今までどおり15分単位（15:00 を約14px動かすと、15分 → 15:15-16:15）", tR.includes("15:15-16:15"), tR);
+  await ctx.close();
+}
+
+{
+  console.log("--- 一般の画面：5分単位のレッスンの前後");
+  // 部屋Aに 11:00〜11:35 の定期レッスン、前後の余白は5分（11:35〜11:40）。一般の予約は、15分の区切りに合わせて 11:45 から選べる
+  const SL = [{ room_id: 1, start_at: t("11:00"), end_at: t("11:35") }];
+  const INFO5 = [{ kind: "buffer", room_id: 1, start_at: t("10:55"), end_at: t("11:00") }, { kind: "buffer", room_id: 1, start_at: t("11:35"), end_at: t("11:40") }];
+  for (const [label, vp] of [["PC", { width: 1366, height: 900 }], ["スマホ", { width: 380, height: 780 }]]) {
+    const { ctx, page } = await open({ viewport: vp }, "/", NOW, INFO5, (pg) => pg.route(/\/rest\/v1\/booked_slots/, (r) => r.fulfill({ json: SL })));
+    const bands = await page.locator('[data-track="1"] [data-band]').evaluateAll((els) => els.map((e) => `${e.dataset.band}:${e.dataset.bandStart}-${e.dataset.bandEnd}`).join(" "));
+    check(`${label}：5分単位のレッスン（11:00〜11:35・余白5分）の前後は、15分の区切りに外側へ広がる：×は 10:45〜11:45。帯と選べるマスがずれない`, bands.includes(`x:${M("10:45")}-${M("11:45")}`) && bands.includes(`free:${M("11:45")}-`) && bands.includes(`free:${M("10:00")}-${M("10:45")}`), bands);
+    const p1 = await pubPoint(page, 1, "11:45");
+    await page.mouse.click(p1.x, p1.y);
+    await page.waitForTimeout(400);
+    const s1 = await sheetTimes(page).catch(() => null);
+    check(`${label}：11:45 から選べる（開始 11:45）`, s1?.start === "11:45", s1 ? `${s1.start}〜${s1.end}` : "開かない");
+    await closeSheet(page);
+    const p0 = await pubPoint(page, 1, "11:30");
+    await page.mouse.click(p0.x, p0.y);
+    await page.waitForTimeout(400);
+    check(`${label}：11:30（×の帯）は選べない`, await page.locator('[role="dialog"]').count() === 0);
+    if (label === "PC") {
+      await page.waitForTimeout(100);
+      await page.locator('[data-track="1"]').scrollIntoViewIfNeeded();
+    }
+    await ctx.close();
+  }
 }
 
 await browser.close();

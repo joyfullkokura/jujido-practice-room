@@ -23,16 +23,18 @@ type Form = {
   id?: number; student_name: string; school: string; teacher: string; course: string; contact: string; note: string;
   room_id: number; weekday: number; start: number; end: number; plan: number; fee: Fee; parking: number;
   starts_on: string; ends_on: string; auto_extend: boolean;
+  /** 期間：無期限（終了日なし・常に1年先まで自動で予定が入る）／終了日を決める */
+  term: "endless" | "until";
 };
 const blank = (rooms: RoomRow[]): Form => ({
   student_name: "", school: "", teacher: "", course: "", contact: "", note: "", room_id: rooms[0]?.id ?? 0, weekday: 1,
-  start: 16 * 60, end: 17 * 60, plan: 0, fee: emptyFee, parking: 0, starts_on: nowJST().date, ends_on: "", auto_extend: true,
+  start: 16 * 60, end: 17 * 60, plan: 0, fee: emptyFee, parking: 0, starts_on: nowJST().date, ends_on: "", auto_extend: true, term: "endless",
 });
 const formOf = (l: LessonRow): Form => ({
   id: l.id, student_name: l.student_name, school: l.school ?? "", teacher: l.teacher ?? "", course: l.course ?? "", contact: l.contact ?? "",
   note: l.note ?? "", room_id: l.room_id, weekday: l.weekday, start: min(l.start_time), end: min(l.end_time), plan: l.plan_count ?? 0,
   fee: { fee: l.monthly_fee, rate: l.venue_rate, venue: l.venue_fee, last: null }, parking: l.parking,
-  starts_on: l.starts_on, ends_on: l.ends_on ?? "", auto_extend: l.auto_extend,
+  starts_on: l.starts_on, ends_on: l.ends_on ?? "", auto_extend: l.auto_extend, term: l.ends_on ? "until" : "endless",
 });
 
 /** 定期レッスン：一覧と登録・編集。登録すると1年分が「仮押さえ」になり、一般の予約画面では選べなくなる */
@@ -107,6 +109,7 @@ export default function LessonsTab({ rooms, skipped, attention, onChanged, onVen
               <span className="flex items-center gap-2 text-sm font-semibold">
                 {l.student_name}
                 {l.ends_on && <Badge>終了 {l.ends_on.slice(5).replace("-", "/")}</Badge>}
+                {!l.ends_on && l.auto_extend && <Badge>無期限</Badge>}
                 {unset(l) && <Badge tone="red">未設定</Badge>}
               </span>
               <span className="text-xs text-neutral-600 tabular-nums">毎週{WEEKDAYS[l.weekday]}曜　{fmtMin(min(l.start_time))}〜{fmtMin(min(l.end_time))}</span>
@@ -149,11 +152,13 @@ function LessonSheet({ form: initial, rooms, onClose, onDone, onVenueFees }: { f
     student_name: f.student_name.trim(), school: f.school.trim(), teacher: f.teacher, course: f.course.trim(), contact: f.contact.trim(), note: f.note.trim(),
     room_id: f.room_id, weekday: f.weekday, start_time: hhmm(f.start), end_time: hhmm(f.end),
     plan_count: f.plan || null, monthly_fee: f.fee.fee || null, venue_rate: f.fee.rate, venue_fee: f.fee.venue, parking: f.parking,
-    starts_on: f.starts_on, ends_on: f.ends_on || null, auto_extend: f.auto_extend,
+    starts_on: f.starts_on, ends_on: f.term === "until" ? (f.ends_on || null) : null, auto_extend: f.term === "endless" ? true : f.auto_extend,
   });
   const validate = () => {
     if (!f.student_name.trim()) return "生徒名を入力してください。";
     if (f.end <= f.start) return "終了は開始より後にしてください。";
+    if (f.term === "until" && !f.ends_on) return "終了日を入れてください（決めないときは、「無期限」を選んでください）。";
+    if (f.term === "until" && f.ends_on < f.starts_on) return "終了日は、開始日より後にしてください。";
     // 月謝は未入力（または 0）のままでもよい（音楽教室の担当者は、会場費だけを入れる）。月謝が入っているときだけ、会場費との比較をする
     if (f.fee.venue == null) return "会場費（%か金額）を入力してください。";
     if (f.fee.fee != null && f.fee.fee > 0 && f.fee.venue > f.fee.fee) return "会場費が月謝を超えています。";
@@ -238,10 +243,9 @@ function LessonSheet({ form: initial, rooms, onClose, onDone, onVenueFees }: { f
                   {ORDER.map((w) => <option key={w} value={w}>{WEEKDAYS[w]}曜日</option>)}
                 </select>
               </Field>
-              <Field label="開始"><TimeSelect label="開始時刻" value={f.start} onChange={(m) => set({ start: m, end: Math.max(m + 15, m + (f.end - f.start)) })} from={6 * 60} to={23 * 60} /></Field>
-              <Field label="終了"><TimeSelect label="終了時刻" value={f.end} onChange={(m) => set({ end: m })} from={6 * 60 + 15} to={24 * 60} /></Field>
+              <Field label="開始"><TimeSelect label="開始時刻" value={f.start} onChange={(m) => set({ start: m, end: Math.max(m + 5, m + (f.end - f.start)) })} from={6 * 60} to={23 * 60 + 55} step={5} /></Field>
+              <Field label="終了"><TimeSelect label="終了時刻" value={f.end} onChange={(m) => set({ end: m })} from={6 * 60 + 5} to={24 * 60} step={5} /></Field>
               <Field label="開始日" hint="この日以降の最初の該当曜日から"><input type="date" value={f.starts_on} onChange={(e) => e.target.value && set({ starts_on: e.target.value })} className={`${inputCls} tabular-nums`} /></Field>
-              <Field label="終了日（任意）" hint="空なら継続（1年先まで自動で延長）"><input type="date" value={f.ends_on} min={f.starts_on} onChange={(e) => set({ ends_on: e.target.value })} className={`${inputCls} tabular-nums`} /></Field>
             </>
           ) : (
             <p className="col-span-2 text-sm md:col-span-4">
@@ -249,6 +253,22 @@ function LessonSheet({ form: initial, rooms, onClose, onDone, onVenueFees }: { f
               <b className="tabular-nums">毎週{WEEKDAYS[f.weekday]}曜 {fmtMin(f.start)}〜{fmtMin(f.end)}　{rooms.find((r) => r.id === f.room_id)?.name}</b>
               <span className="block text-xs text-neutral-500">曜日・時間・部屋を変えるときは、この定期を終了して新しく登録してください（臨時の1回だけの変更は②で追加します）。</span>
             </p>
+          )}
+        </section>
+
+        <section className="space-y-2" data-testid="term-section">
+          <p className="text-sm font-semibold text-neutral-700">期間</p>
+          <div role="radiogroup" aria-label="期間" className="flex flex-wrap gap-x-6 gap-y-2">
+            <label className="flex items-center gap-2 text-[15px]"><input type="radio" name="term" value="endless" checked={f.term === "endless"} onChange={() => set({ term: "endless", auto_extend: true })} className="size-5 accent-[#2f55c4]" />無期限</label>
+            <label className="flex items-center gap-2 text-[15px]"><input type="radio" name="term" value="until" checked={f.term === "until"} onChange={() => set({ term: "until" })} className="size-5 accent-[#2f55c4]" />終了日を決める</label>
+          </div>
+          {f.term === "until" ? (
+            <Field label="終了日"><input aria-label="終了日" type="date" value={f.ends_on} min={f.starts_on} onChange={(e) => set({ ends_on: e.target.value })} className={`${inputCls} max-w-56 tabular-nums`} /></Field>
+          ) : (
+            <p className="text-xs leading-relaxed text-neutral-600" data-testid="term-note">無期限：常に1年先まで、自動で予定が入ります。やめるときは「この定期を終了」か、削除の「この回以降」を使います。</p>
+          )}
+          {!isNew && f.term === "until" && !!initial.ends_on && f.ends_on !== initial.ends_on && f.ends_on > initial.ends_on && (
+            <p className="text-xs text-neutral-500">終了日を先に延ばしたときは、延ばした分の予定は、「無期限」にするか、新しく登録して入れてください。</p>
           )}
         </section>
 
@@ -273,12 +293,6 @@ function LessonSheet({ form: initial, rooms, onClose, onDone, onVenueFees }: { f
           </Field>
           {share != null && <p className="col-span-2 self-end pb-2 text-xs text-neutral-600 tabular-nums md:col-span-3">講師の手取り（目安）：{yen(f.fee.fee ?? 0)} − 会場費 {yen(f.fee.venue ?? 0)} ＝ <b>{yen(share)}</b></p>}
           <Field label="備考" className="col-span-2 md:col-span-4"><textarea rows={2} maxLength={500} value={f.note} onChange={(e) => set({ note: e.target.value })} className={`${inputCls} h-auto py-2`} /></Field>
-          {!isNew && (
-            <label className="col-span-2 flex items-center gap-2 text-sm md:col-span-4">
-              <input type="checkbox" checked={f.auto_extend} onChange={(e) => set({ auto_extend: e.target.checked })} className="size-5 accent-[#2f55c4]" />
-              仮押さえを1年先まで自動で延ばす
-            </label>
-          )}
         </section>
 
         {error && <Notice>{error}</Notice>}

@@ -1482,26 +1482,91 @@ if (!has004) {
             check("この回以降：その回とそれ以降が削除される。定期レッスンは、その前の日で終わり、自動の延長も止まる", !r.error && sC[3].deleted_at !== null && sC[4].deleted_at !== null && sC[0].deleted_at === null && sC[1].deleted_at === null
               && lC.auto_extend === false && lC.ends_on === new Date(Date.parse(dayOf(sC[3].start_at) + "T00:00:00Z") - 864e5).toISOString().slice(0, 10), `ends_on=${lC.ends_on}`);
 
-            // 会場費の請求がある月の回は、削除せずに残す
-            await mkS("__T_29D__", "13:00", "14:00", { parking: 0 }, false, 63);
-            let { l: lD, rows: sD } = await sessOf("__T_29D__");
-            const mon = (row) => dayOf(row.start_at).slice(0, 7);
-            const M = mon(sD[0]);
-            check("準備：10回の定期レッスンができた（月をまたぐ）", sD.length === 10 && new Set(sD.map(mon)).size >= 2, `${sD.length}件 / ${[...new Set(sD.map(mon))].join(",")}`);
-            r = await a.rpc("generate_lesson_bills", { p_month: `${M}-01` });
-            check("その月（" + M + "）の会場費の請求ができる", !r.error && (await a.from("lesson_bills").select("id").eq("lesson_id", lD.id).eq("month", `${M}-01`)).data?.length === 1, desc(r));
-            const billed = sD.filter((x) => mon(x) === M), free = sD.filter((x) => mon(x) !== M);
-            r = await dl(billed[0], "one", false, true);
-            check("請求がある月の回は、「この回のみ」でも削除できない：消える0件・残る1件・残る月（" + M + "）", !r.error && r.data?.[0]?.n_delete === 0 && r.data?.[0]?.n_keep === 1 && r.data?.[0]?.keep_months === M, desc(r));
-            r = await dl(sD[0], "all", false, true);
-            check(`すべて（確認だけ）：請求がある月の ${billed.length}件は残り、ほかの ${free.length}件が消える。過去の回はない（過去 0件）`, !r.error && r.data?.[0]?.n_keep === billed.length && r.data?.[0]?.n_delete === free.length && r.data?.[0]?.n_past_free === 0 && r.data?.[0]?.keep_months === M, desc(r));
-            r = await dl(sD[0], "all", true, true);
-            check("過去も含める指定でも、請求がある月の回は残る（過去の回がなければ、件数は同じ）", r.data?.[0]?.n_keep === billed.length && r.data?.[0]?.n_delete === free.length, desc(r));
-            r = await dl(sD[0], "all");
-            ({ l: lD, rows: sD } = await sessOf("__T_29D__"));
-            check("すべて：請求がある月の回は削除されずに残り、ほかの月の回は削除される。定期レッスンは終了（自動の延長が止まる）", !r.error && sD.filter((x) => mon(x) === M).every((x) => x.deleted_at === null) && sD.filter((x) => mon(x) !== M).every((x) => x.deleted_at !== null) && lD.auto_extend === false, JSON.stringify(sD.map((x) => [mon(x), x.deleted_at !== null])));
-            r = await dl(billed[0], "one");
-            check("請求がある月の回を「この回のみ」で削除しても、残ったまま（エラーにはならない）", !r.error && (await sessOf("__T_29D__")).rows.find((x) => x.id === billed[0].id)?.deleted_at === null, desc(r));
+            // 会場費の請求がある月の回：未収（unpaid）の月の回は削除できる（請求は壊れない）。入金済み（paid）の月の回だけ残す（migration 030）
+            const has030 = "unpaid_months" in (r.data?.[0] ?? {});
+            if (!has030) console.log("\n⚠ migration 030 が未実行のため、請求がある月の削除・5分単位・無期限のテストはスキップ");
+            else {
+              await mkS("__T_29D__", "13:00", "14:00", { parking: 0 }, false, 63);
+              await mkS("__T_29E__", "13:00", "14:00", { parking: 0 }, false, 63, OTHER ?? ROOM);
+              let { l: lD, rows: sD } = await sessOf("__T_29D__");
+              let { l: lE, rows: sE } = await sessOf("__T_29E__");
+              const mon = (row) => dayOf(row.start_at).slice(0, 7);
+              const M = mon(sD[0]);
+              check("準備：10回の定期レッスンが2つできた（月をまたぐ）", sD.length === 10 && sE.length === 10 && new Set(sD.map(mon)).size >= 2, `${sD.length}/${sE.length}件`);
+              r = await a.rpc("generate_lesson_bills", { p_month: `${M}-01` });
+              const billOf = async (lid) => (await a.from("lesson_bills").select("id, status, venue_fee, monthly_fee").eq("lesson_id", lid).eq("month", `${M}-01`)).data?.[0];
+              const bD0 = await billOf(lD.id);
+              check("その月（" + M + "）の会場費の請求（未収）が、2つの定期レッスンに作られる", !r.error && bD0?.status === "unpaid" && (await billOf(lE.id))?.status === "unpaid", desc(r));
+              const billedD = sD.filter((x) => mon(x) === M), freeD = sD.filter((x) => mon(x) !== M);
+              // 未収の請求がある月の回は、削除できる
+              r = await dl(billedD[0], "one", false, true);
+              check("未収の請求がある月の回は、「この回のみ」で削除できる（消える1件・残る0件）。請求が作成済みの月（" + M + "）を unpaid_months で知らせる", !r.error && r.data?.[0]?.n_delete === 1 && r.data?.[0]?.n_keep === 0 && r.data?.[0]?.unpaid_months === M && r.data?.[0]?.keep_months === "", desc(r));
+              r = await dl(billedD[0], "one");
+              const afterD = await sessOf("__T_29D__");
+              check("削除すると、その回が削除される。請求（会場費・月謝・状態）は、そのまま壊れない（自動では変わらない）", !r.error && afterD.rows.find((x) => x.id === billedD[0].id)?.deleted_at !== null && JSON.stringify(await billOf(lD.id)) === JSON.stringify(bD0), desc(r));
+              r = await dl(sD[0], "all", false, true);
+              check("すべて（未収の月を含む）：今日以降の残り " + (afterD.rows.filter((x) => x.deleted_at === null).length) + "件がすべて消える対象（請求がある月も）", !r.error && r.data?.[0]?.n_delete === afterD.rows.filter((x) => x.deleted_at === null).length && r.data?.[0]?.n_keep === 0, desc(r));
+              // 入金済みの請求がある月の回だけは、残す
+              r = await a.from("lesson_bills").update({ status: "paid", paid_on: "2099-01-01" }).eq("lesson_id", lE.id).eq("month", `${M}-01`).select("id");
+              check("（準備）定期レッスンEの " + M + " の請求を入金済みにする", !r.error && r.data?.length === 1, desc(r));
+              const billedE = sE.filter((x) => mon(x) === M), freeE = sE.filter((x) => mon(x) !== M);
+              r = await dl(billedE[0], "one", false, true);
+              check("入金済みの請求がある月の回は、「この回のみ」でも削除できない：消える0件・残る1件・残る月（" + M + "）", !r.error && r.data?.[0]?.n_delete === 0 && r.data?.[0]?.n_keep === 1 && r.data?.[0]?.keep_months === M && r.data?.[0]?.unpaid_months === "", desc(r));
+              r = await dl(sE[0], "all", false, true);
+              check(`すべて（確認だけ）：入金済みの月の ${billedE.length}件は残り、ほかの ${freeE.length}件が消える。過去の回はない`, !r.error && r.data?.[0]?.n_keep === billedE.length && r.data?.[0]?.n_delete === freeE.length && r.data?.[0]?.n_past_free === 0 && r.data?.[0]?.keep_months === M, desc(r));
+              r = await dl(sE[0], "all", true, true);
+              check("過去も含める指定でも、入金済みの月の回は残る（過去の回がなければ、件数は同じ）", r.data?.[0]?.n_keep === billedE.length && r.data?.[0]?.n_delete === freeE.length, desc(r));
+              r = await dl(sE[0], "all");
+              ({ l: lE, rows: sE } = await sessOf("__T_29E__"));
+              check("すべて：入金済みの月の回は削除されずに残り、ほかの月の回は削除される。定期レッスンは終了（自動の延長が止まる）", !r.error && sE.filter((x) => mon(x) === M).every((x) => x.deleted_at === null) && sE.filter((x) => mon(x) !== M).every((x) => x.deleted_at !== null) && lE.auto_extend === false, JSON.stringify(sE.map((x) => [mon(x), x.deleted_at !== null])));
+              r = await dl(billedE[0], "one");
+              check("入金済みの月の回を「この回のみ」で削除しても、残ったまま（エラーにはならない）", !r.error && (await sessOf("__T_29E__")).rows.find((x) => x.id === billedE[0].id)?.deleted_at === null, desc(r));
+
+              // 5分単位：定期レッスンの回だけ
+              const d30 = plusD(105);
+              const mk5 = (course, s, e, dry = false) => a.rpc("create_lesson", { p_fields: lf({ course, start_time: s, end_time: e, starts_on: d30, parking: 0 }), p_dry_run: dry, p_horizon_days: 7 });
+              r = await mk5("__T_30A__", "07:00", "07:37", true);
+              check("定期レッスンの時刻は、5分単位まで（7:37 は拒否 (23514)）", r.error?.code === "23514", desc(r));
+              r = await mk5("__T_30A__", "07:05", "07:35");
+              const s5 = await sessOf("__T_30A__");
+              endedIds.push(s5.l?.id);
+              check("7:05〜7:35 の定期レッスンが登録できる（5分単位）。回の時刻も 7:05〜7:35", !r.error && s5.rows.length === 2 && s5.rows.every((x) => new Date(Date.parse(x.start_at) + 9 * 3600e3).toISOString().slice(11, 16) === "07:05"), desc(r));
+              check("定期レッスン本体の時刻も、5分単位で入る", (await a.from("lessons").select("start_time, end_time").eq("id", s5.l.id).single()).data?.start_time?.startsWith("07:05") === true);
+              r = await a.from("reservations").insert({ room_id: ROOM, start_at: at("19:05", d30), end_at: at("19:35", d30), name: "__TEST__", category: "rental" }).select("id");
+              check("一般貸出など、定期レッスン以外の予約は、15分単位のまま（5分単位は拒否 (23514)）", r.error?.code === "23514", desc(r));
+              r = await sb.rpc("create_reservation", { p_room_id: ROOM, p_start_at: at("19:05", d30), p_end_at: at("19:35", d30), p_name: "__TEST__" });
+              check("一般のお客さんの予約も、15分単位のまま（5分単位は拒否）", !!r.error && /15分単位/.test(r.error.message), desc(r));
+              const mv5 = (row, s, e) => a.rpc("move_lesson_session", { p_reservation: row.id, p_start: at(s, d30), p_end: at(e, d30), p_room: ROOM });
+              r = await mv5(s5.rows[0], "07:10", "07:50");
+              check("臨時変更も5分単位まで（7:10〜7:50 はできる）", !r.error, desc(r));
+              r = await mv5(s5.rows[0], "07:12", "07:50");
+              check("臨時変更で 5分単位でない時刻は拒否 (P0001・5分単位)", r.error?.code === "P0001" && /5分単位/.test(r.error.message), desc(r));
+              r = await a.rpc("unmove_lesson_session", { p_reservation: s5.rows[0].id });
+              check("元に戻す（臨時変更の取り消し）もできる", !r.error, desc(r));
+              if (OTHER) {
+                r = await sb.rpc("public_lesson_info", { p_from: d30, p_to: d30 });
+                check("一般画面向けの余白の帯は、5分単位のレッスンの前後に付く（時刻は5分単位のまま返す。画面が15分の区切りに合わせる）", !r.error && (r.data ?? []).some((x) => x.kind === "buffer" && x.room_id === ROOM && Date.parse(x.start_at) % (15 * 60e3) !== 0), desc(r));
+              }
+
+              // 編集で、無期限・終了日を変える（update_lesson の ends_on）
+              await mkS("__T_30B__", "17:00", "18:00", { parking: 0 });
+              let { l: lF, rows: sF } = await sessOf("__T_30B__");
+              endedIds.push(lF?.id);
+              const upd = (o) => a.rpc("update_lesson", { p_id: lF.id, p_fields: lf({ course: "__T_30B__", parking: 0, ...o }) });
+              r = await upd({});
+              ({ l: lF } = await sessOf("__T_30B__"));
+              check("ends_on を渡さない保存では、終了日に触らない（無期限のまま）", !r.error && lF.ends_on === null && lF.auto_extend === true, desc(r));
+              r = await upd({ ends_on: dayOf(sF[2].start_at) });
+              ({ l: lF, rows: sF } = await sessOf("__T_30B__"));
+              check("終了日を決める：終了日が入り、その翌日以降の回は削除される。自動の延長は止まる", !r.error && lF.ends_on === dayOf(sF[2].start_at) && sF.slice(0, 3).every((x) => x.deleted_at === null) && sF.slice(3).every((x) => x.deleted_at !== null) && lF.auto_extend === false, JSON.stringify([lF.ends_on, sF.map((x) => x.deleted_at !== null)]));
+              r = await upd({ ends_on: dayOf(sF[2].start_at) });
+              check("同じ終了日で保存し直しても、何も変わらない（回が消えない）", !r.error && (await sessOf("__T_30B__")).rows.slice(0, 3).every((x) => x.deleted_at === null), desc(r));
+              r = await upd({ ends_on: null });
+              ({ l: lF } = await sessOf("__T_30B__"));
+              check("無期限にする（ends_on を空）：終了日がなくなり、自動の延長がオンになる", !r.error && lF.ends_on === null && lF.auto_extend === true, desc(r));
+              r = await upd({ ends_on: "2000-01-01" });
+              check("開始日より前の終了日は拒否 (23514)", r.error?.code === "23514", desc(r));
+            }
             if (rentId) await a.from("reservations").update({ deleted_at: new Date().toISOString() }).eq("id", rentId).select("id");
             r = await dl({ id: rentId }, "one", false, true);
             check("定期レッスンの回ではない予約には使えない (P0001)", r.error?.code === "P0001", desc(r));

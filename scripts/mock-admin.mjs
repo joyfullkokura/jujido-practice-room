@@ -177,9 +177,9 @@ export async function openAdmin(page, url, { rooms = ROOMS, reservations = RESER
   await page.route(/\/rest\/v1\/closures/, (r) => r.fulfill({ json: closures }));
   await page.route(/\/rest\/v1\/business_hours/, (r) => r.fulfill({ json: hours }));
   // 定期レッスンの回の削除・台数の変更（migration 029）：サーバーの数え方をまねる。呼び出しは page.scopeCalls に残る。
-  // 会場費の請求がある月（page.scopeMock.billed）の回は、削除されずに残る。今日は 2026-11-27
+  // 会場費の請求（page.scopeMock.bills：月 → paid／unpaid）。入金済みの月の回だけが、削除されずに残る（未収の月の回は消せる。月を unpaid_months で返す）。今日は 2026-11-27。yearShift：返す日付の年をずらす
   page.scopeCalls = [];
-  page.scopeMock = { billed: ["2026-11"] };
+  page.scopeMock = { bills: { "2026-11": "paid", "2026-12": "unpaid" }, yearShift: 0 };
   await page.route(/\/rest\/v1\/rpc\/(delete_lesson_sessions|set_lesson_parking)/, (r) => {
     const q = r.request(), b = q.postDataJSON(), name = /rpc\/(\w+)/.exec(q.url())[1];
     page.scopeCalls.push({ name, ...b });
@@ -188,21 +188,23 @@ export async function openAdmin(page, url, { rooms = ROOMS, reservations = RESER
     if (!target?.lesson_id) return r.fulfill({ status: 400, json: { code: "P0001", message: "定期レッスンの回ではありません" } });
     const all = SESSIONS.filter((x) => x.lesson_id === target.lesson_id && !x.deleted_at).sort((x, y) => x.start_at.localeCompare(y.start_at));
     const scoped = b.p_scope === "one" ? [target] : all.filter((x) => b.p_scope === "from" ? orig(x) >= orig(target) : true);
-    const span = (xs) => ({ first_day: xs.length ? d(xs[0]) : null, last_day: xs.length ? d(xs.at(-1)) : null });
+    const yr = (x) => x && page.scopeMock.yearShift ? `${Number(x.slice(0, 4)) + page.scopeMock.yearShift}${x.slice(4)}` : x;
+    const span = (xs) => ({ first_day: xs.length ? yr(d(xs[0])) : null, last_day: xs.length ? yr(d(xs.at(-1))) : null });
     if (name === "set_lesson_parking") {
       const xs = scoped.filter((x) => (x.status === "tentative" || x.status === "confirmed") && (b.p_scope === "one" || d(x) >= TODAY));
       const over = b.p_parking >= 7;
       return r.fulfill({ json: [{ n_target: xs.length, n_changed: xs.filter((x) => x.parking !== b.p_parking).length, n_over: over ? xs.length : 0, max_total: b.p_parking + 4, parking_limit: 9, ...span(xs) }] });
     }
-    let keep = 0, pastFree = 0; const del = [], months = [];
+    let keep = 0, pastFree = 0; const del = [], months = [], umonths = [];
     for (const x of scoped) {
-      const mon = d(x).slice(0, 7), billed = page.scopeMock.billed.includes(mon), past = d(x) < TODAY && b.p_scope === "all";
-      if (past && !b.p_include_past) { if (!billed) pastFree++; continue; }
-      if (billed) { keep++; if (!months.includes(mon)) months.push(mon); continue; }
+      const mon = d(x).slice(0, 7), bill = page.scopeMock.bills[mon] ?? "", past = d(x) < TODAY && b.p_scope === "all";
+      if (past && !b.p_include_past) { if (bill !== "paid") pastFree++; continue; }
+      if (bill === "paid") { keep++; if (!months.includes(mon)) months.push(mon); continue; }
+      if (bill === "unpaid" && !umonths.includes(mon)) umonths.push(mon);
       if (past) pastFree++;
       del.push(x);
     }
-    return r.fulfill({ json: [{ n_delete: del.length, n_keep: keep, n_past_free: pastFree, keep_months: months.join(","), ...span(del) }] });
+    return r.fulfill({ json: [{ n_delete: del.length, n_keep: keep, n_past_free: pastFree, keep_months: months.join(","), unpaid_months: umonths.join(","), ...span(del) }] });
   });
   // お知らせ（notices）：追加・変更・削除ができる簡単な入れ物（page.notices に残る）
   const nst = (page.notices = [{ id: 1, body: "年末年始は休業します", link_url: null, sort_order: 1, active: true, created_at: t("08:00") },
