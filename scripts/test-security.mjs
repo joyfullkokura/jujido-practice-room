@@ -764,8 +764,8 @@ if (!has004) {
       check("会場費が月謝を超える定期は拒否 (23514)", r.error?.code === "23514", desc(r));
       r = await mk({ course: "__T_V__", plan_count: 5 }, true);
       check("プランは月2・3・4回だけ (23514)", r.error?.code === "23514", desc(r));
-      r = await mk({ course: "__T_V__", start_time: "16:10", end_time: "17:00" }, true);
-      check("時刻は15分単位 (23514)", r.error?.code === "23514", desc(r));
+      r = await mk({ course: "__T_V__", start_time: "16:07", end_time: "17:00" }, true);
+      check("時刻は5分単位（16:07は拒否） (23514)", r.error?.code === "23514", desc(r));
 
       // 駐車場の上限
       if (OTHER) {
@@ -965,8 +965,8 @@ if (!has004) {
           && back.room_id === ROOM && back.moved_from === null, JSON.stringify(back));
         r = await a.rpc("move_lesson_session", mvArgs(row1, d1d, "15:00", "14:00"));
         check("終了が開始より前は拒否", r.error?.code === "P0001", desc(r));
-        r = await a.rpc("move_lesson_session", mvArgs(row1, d1d, "15:10", "16:10"));
-        check("15分単位でない時刻は拒否", r.error?.code === "P0001", desc(r));
+        r = await a.rpc("move_lesson_session", mvArgs(row1, d1d, "15:07", "16:07"));
+        check("5分単位でない時刻は拒否", r.error?.code === "P0001", desc(r));
         r = await a.rpc("move_lesson_session", { p_reservation: main?.id, p_start: at("09:00", d1d), p_end: at("10:00", d1d), p_room: ROOM });
         check("定期レッスンの回ではない予約は臨時変更できない", r.error?.code === "P0001" && /定期レッスン/.test(r.error.message), desc(r));
         r = await a.rpc("unmove_lesson_session", { p_reservation: row1.id });
@@ -1504,7 +1504,7 @@ if (!has004) {
               r = await dl(billedD[0], "one");
               const afterD = await sessOf("__T_29D__");
               check("削除すると、その回が削除される。請求（会場費・月謝・状態）は、そのまま壊れない（自動では変わらない）", !r.error && afterD.rows.find((x) => x.id === billedD[0].id)?.deleted_at !== null && JSON.stringify(await billOf(lD.id)) === JSON.stringify(bD0), desc(r));
-              r = await dl(sD[0], "all", false, true);
+              r = await dl(afterD.rows.find((x) => x.deleted_at === null), "all", false, true);
               check("すべて（未収の月を含む）：今日以降の残り " + (afterD.rows.filter((x) => x.deleted_at === null).length) + "件がすべて消える対象（請求がある月も）", !r.error && r.data?.[0]?.n_delete === afterD.rows.filter((x) => x.deleted_at === null).length && r.data?.[0]?.n_keep === 0, desc(r));
               // 入金済みの請求がある月の回だけは、残す
               r = await a.from("lesson_bills").update({ status: "paid", paid_on: "2099-01-01" }).eq("lesson_id", lE.id).eq("month", `${M}-01`).select("id");
