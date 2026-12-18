@@ -6,6 +6,7 @@ import { LINE_ADD_URL, lineHref, perPerson } from "../lib/shop.ts";
 import { bandsOf as bandsCalc } from "../lib/bands.ts";
 import { zen } from "../lib/zen.ts";
 import { rangeText } from "../lib/scope.ts";
+import { fold, matchesAll } from "../lib/fold.ts";
 
 const url = process.argv[2] ?? "http://localhost:3000";
 const DAY = "2026-11-27";
@@ -686,14 +687,14 @@ async function trackPoint(page, room, time) {
   const items = page.getByRole("list", { name: "定期レッスン一覧" }).locator("li");
   const text = async (i) => (await items.nth(i).textContent()) ?? "";
 
-  check("定期レッスンが一覧に並ぶ（継続中の3件。終了済みの「終了 花子」は初期状態では隠れている）", await items.count() === 3 && !((await page.getByRole("list", { name: "定期レッスン一覧" }).textContent()) ?? "").includes("終了 花子"));
+  check("定期レッスンが一覧に並ぶ（継続中の4件（半角カナの名前を含む）。終了済みの「終了 花子」は初期状態では隠れている）", await items.count() === 4 && !((await page.getByRole("list", { name: "定期レッスン一覧" }).textContent()) ?? "").includes("終了 花子"));
   const tg = page.getByTestId("toggle-ended");
   check("一覧の下に「終了したレッスンを表示（1件）」がある", ((await tg.textContent()) ?? "").trim() === "終了したレッスンを表示（1件）");
   await tg.click();
-  check("押すと、終了済みが薄い色で出る（4件・終了日のバッジつき）。もう一度押すと隠れる",
-    await items.count() === 4 && await page.locator('li[data-ended]').count() === 1 && ((await page.locator('li[data-ended]').textContent()) ?? "").includes("終了 花子") && ((await page.locator('li[data-ended]').textContent()) ?? "").includes("終了 10/31")
+  check("押すと、終了済みが薄い色で出る（5件・終了日のバッジつき）。もう一度押すと隠れる",
+    await items.count() === 5 && await page.locator('li[data-ended]').count() === 1 && ((await page.locator('li[data-ended]').textContent()) ?? "").includes("終了 花子") && ((await page.locator('li[data-ended]').textContent()) ?? "").includes("終了 10/31")
     && Number(await page.locator('li[data-ended]').evaluate((el) => getComputedStyle(el).opacity)) < 0.8
-    && await (async () => { await tg.click(); return (await items.count()) === 3 && ((await tg.textContent()) ?? "").includes("表示（1件）"); })());
+    && await (async () => { await tg.click(); return (await items.count()) === 4 && ((await tg.textContent()) ?? "").includes("表示（1件）"); })());
   const t0 = await text(0);
   check("曜日・時間・部屋・講師・コース・プラン・月謝・会場費・駐車場が出る",
     ["山本 花", "毎週金曜", "16:00〜17:00", "L-1", "高山先生", "ピアノ初級", "月4回", "月謝 ¥12,000", "会場費 ¥3,000（25%）", "駐車場 2台"].every((x) => t0.includes(x)), t0);
@@ -3280,6 +3281,77 @@ const MYB = (o = {}) => ({ code: CODE, start_at: "2026-11-28T14:00:00+09:00", en
       await page.waitForTimeout(100);
       await page.locator('[data-track="1"]').scrollIntoViewIfNeeded();
     }
+    await ctx.close();
+  }
+}
+
+// ───────── 定期レッスンの検索と絞り込み ─────────
+{
+  console.log("--- 定期レッスン：検索・絞り込み");
+  check("表記ゆれ：半角カナ・ひらがな・全角英数・大文字小文字がそろう（ﾋﾟｱﾉ／ぴあの／ピアノ、ＡＢｃ／abc）", fold("ﾋﾟｱﾉ") === fold("ぴあの") && fold("ぴあの") === fold("ピアノ") && fold("ＡＢｃ") === fold("abc"));
+  check("複数語はAND（山本 花 → 山本 花に一致、山本 太郎 → 一致しない）", matchesAll("山本 花", "山本 花", "ピアノ") && !matchesAll("山本 太郎", "山本 花", "ピアノ"));
+  for (const [label, vp, extra] of [["PC", { width: 1366, height: 900 }, {}], ["スマホ", { width: 380, height: 780 }, { isMobile: true, hasTouch: true }]]) {
+    const ctx = await browser.newContext({ viewport: vp, locale: "ja-JP", timezoneId: "Asia/Tokyo", ...extra });
+    const page = await ctx.newPage();
+    await page.clock.setFixedTime(new Date(NOW));
+    await openAdmin(page, url);
+    await page.getByRole("button", { name: "定期レッスン", exact: true }).click();
+    await page.waitForTimeout(500);
+    const items = page.getByRole("list", { name: "定期レッスン一覧" }).locator("li");
+    const search = page.getByRole("searchbox", { name: "定期レッスンを検索" });
+    const count = page.getByTestId("lesson-count");
+    const names = async () => (await items.allInnerTexts()).map((t) => t.trim().split(/\s/)[0]);
+    const total = await items.count();
+    check(`${label}：最初は全件（件数表示「${total}件／全${total}件」）、クリアは出ない`, total >= 4 && (await count.innerText()) === `${total}件／全${total}件` && await page.getByRole("button", { name: "クリア", exact: true }).count() === 0);
+    await search.fill("鈴木");
+    check(`${label}：名前で絞り込む（鈴木 → 1件）。件数「1件／全${total}件」、クリアが出る`, await items.count() === 1 && (await count.innerText()) === `1件／全${total}件` && await page.getByRole("button", { name: "クリア", exact: true }).count() === 1);
+    await search.fill("やまだ");
+    check(`${label}：半角カナの名前（ﾔﾏﾀﾞ ｼﾞｭﾆｱ）を、ひらがな（やまだ）で見つけられる`, await items.count() === 1 && (await items.first().innerText()).includes("ヤマダ"));
+    await search.fill("ジュニア");
+    check(`${label}：半角カナの名前を、全角カタカナ（ジュニア）で見つけられる。表示も全角`, await items.count() === 1);
+    await search.fill("ｼﾞｭﾆｱ");
+    check(`${label}：半角カナで入れても見つかる`, await items.count() === 1);
+    await search.fill("ぴあの");
+    const nPiano = await items.count();
+    check(`${label}：コース（ﾋﾟｱﾉ／ピアノ初級）を「ぴあの」で見つけられる（2件）`, nPiano === 2);
+    await search.fill("ぴあの 初級");
+    check(`${label}：複数語は、すべてを含むものだけ（ぴあの 初級 → 1件）`, await items.count() === 1 && (await items.first().innerText()).includes("山本"));
+    await search.fill("ｱｲｳ");
+    check(`${label}：学校名でも見つかる`, await items.count() === 1);
+    await search.fill("三吉");
+    check(`${label}：講師名でも見つかる（三吉 → 1件）`, await items.count() === 1);
+    await search.fill("");
+    // 部屋・曜日・講師
+    await page.getByLabel("部屋で絞り込む").selectOption({ label: "部屋：すべて" });
+    await page.getByLabel("部屋で絞り込む").selectOption({ label: "M-3" });
+    const nRoom = await items.count();
+    check(`${label}：部屋で絞り込む（M-3 → ${nRoom}件、全件より少ない）`, nRoom > 0 && nRoom < total, `${nRoom}/${total}`);
+    await page.getByLabel("曜日で絞り込む").selectOption({ label: "水曜" });
+    check(`${label}：部屋と曜日の両方で絞る（M-3・水 → 2件）`, await items.count() === 2);
+    await page.getByLabel("講師で絞り込む").selectOption({ label: "三吉" });
+    check(`${label}：講師も加えて絞る（三吉 → 1件）`, await items.count() === 1 && (await items.first().innerText()).includes("鈴木"));
+    await page.getByLabel("講師で絞り込む").selectOption({ label: "講師なし" });
+    check(`${label}：講師なし（M-3・水・講師なし → 1件）`, await items.count() === 1 && (await items.first().innerText()).includes("旧 定期"));
+    await page.getByLabel("曜日で絞り込む").selectOption({ label: "曜日：すべて" });
+    check(`${label}：講師なし（M-3・曜日すべて → 2件。ヤマダを含む）`, await items.count() === 2);
+    await search.fill("存在しない名前");
+    check(`${label}：0件のとき「該当する定期レッスンがありません」`, await items.count() === 1 && (await items.first().innerText()).includes("該当する定期レッスンがありません") && (await count.innerText()).startsWith("0件"));
+    await page.getByRole("button", { name: "クリア", exact: true }).click();
+    check(`${label}：クリアで、検索も部屋・曜日・講師もすべて外れ、全件に戻る。クリアは消える`,
+      await items.count() === total && (await search.inputValue()) === "" && (await page.getByLabel("部屋で絞り込む").inputValue()) === "" && (await page.getByLabel("講師で絞り込む").inputValue()) === "" && await page.getByRole("button", { name: "クリア", exact: true }).count() === 0);
+    // 編集のあとも維持
+    await search.fill("鈴木");
+    await items.first().locator("button").click();
+    await page.waitForTimeout(400);
+    await page.getByRole("dialog").getByRole("button", { name: "保存", exact: true }).click();
+    await page.waitForTimeout(800);
+    check(`${label}：編集して保存したあとも、絞り込み（鈴木）が残る`, (await search.inputValue()) === "鈴木" && await items.count() === 1);
+    // 固定
+    const box = await page.getByTestId("lesson-filter").boundingBox();
+    const hdr = await page.locator("header").first().boundingBox();
+    const stk = await page.getByTestId("lesson-filter").evaluate((el) => ({ pos: getComputedStyle(el).position, top: parseFloat(getComputedStyle(el).top) }));
+    check(`${label}：絞り込み欄は上に固定（sticky）で、位置はヘッダーの下（top ${Math.round(stk.top)}px ≧ ヘッダー ${Math.round(hdr.height)}px）。ヘッダーと重ならない`, stk.pos === "sticky" && stk.top >= hdr.height - 1 && box.y >= hdr.y + hdr.height - 1);
+    check(`${label}：絞り込み欄の高さは画面の3割以内（${Math.round(box.height)}px / ${vp.height}px）`, box.height < vp.height * 0.3);
     await ctx.close();
   }
 }

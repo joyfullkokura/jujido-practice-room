@@ -10,6 +10,8 @@ import BottomSheet from "@/components/BottomSheet";
 import TeacherSelect from "@/components/admin/TeacherSelect";
 import LessonMonthView from "@/components/admin/LessonMonthView";
 import { monthLabel, shift, type Attention } from "@/lib/lessonMonth";
+import { matchesAll } from "@/lib/fold";
+import { zen } from "@/lib/zen";
 import { Badge, Button, Field, Notice, SectionTitle, TimeSelect, inputCls } from "@/components/ui";
 
 export type SkippedHold = { lesson: number; day: string; reason: string | null };
@@ -64,7 +66,21 @@ export default function LessonsTab({ rooms, skipped, attention, onChanged, onVen
   const [showEnded, setShowEnded] = useState(false);
   const isEnded = (l: LessonRow) => !!l.ends_on && l.ends_on < today;
   const endedCount = list.filter(isEnded).length;
-  const shownList = list.filter((l) => !isEnded(l)).concat(showEnded ? list.filter(isEnded) : []);
+  const baseList = list.filter((l) => !isEnded(l)).concat(showEnded ? list.filter(isEnded) : []);
+  // 絞り込み（このタブを開いている間だけ。保存しない。登録・編集・削除のあとも保たれる）
+  const [q, setQ] = useState("");
+  const [fRoom, setFRoom] = useState("");        // "" ＝すべて
+  const [fDay, setFDay] = useState("");          // "" ＝すべて、"0"〜"6"
+  const [fTeacher, setFTeacher] = useState("");  // "" ＝すべて、"__none" ＝講師なし
+  const filtering = q.trim() !== "" || fRoom !== "" || fDay !== "" || fTeacher !== "";
+  const shownList = baseList.filter((l) =>
+    matchesAll(q, l.student_name, l.school, l.course, l.teacher)
+    && (fRoom === "" || l.room_id === Number(fRoom))
+    && (fDay === "" || l.weekday === Number(fDay))
+    && (fTeacher === "" || (fTeacher === "__none" ? !l.teacher : l.teacher === fTeacher)));
+  const teacherNames = [...new Set(list.map((l) => l.teacher).filter((t): t is string => !!t))];
+  const clearFilters = () => { setQ(""); setFRoom(""); setFDay(""); setFTeacher(""); };
+  const selCls = "h-10 min-w-0 rounded-sm border border-neutral-300 bg-white px-2 text-sm outline-none focus:border-accent focus:ring-1 focus:ring-accent";
 
   return (
     <div className="space-y-4 px-4 py-4 md:px-0">
@@ -102,18 +118,41 @@ export default function LessonsTab({ rooms, skipped, attention, onChanged, onVen
         </Notice>
       )}
 
+      <div className="sticky z-20 -mx-4 space-y-2 border-b border-neutral-200 bg-white px-4 pb-2 pt-2 md:mx-0 md:px-0" style={{ top: "var(--header-h, 0px)" }} data-testid="lesson-filter">
+        <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="生徒名・学校・コース・講師で検索" aria-label="定期レッスンを検索" className={inputCls} />
+        <div className="grid grid-cols-3 gap-2">
+          <select value={fRoom} onChange={(e) => setFRoom(e.target.value)} aria-label="部屋で絞り込む" className={selCls}>
+            <option value="">部屋：すべて</option>
+            {rooms.map((r) => <option key={r.id} value={r.id}>{zen(r.name)}</option>)}
+          </select>
+          <select value={fDay} onChange={(e) => setFDay(e.target.value)} aria-label="曜日で絞り込む" className={selCls}>
+            <option value="">曜日：すべて</option>
+            {ORDER.map((d) => <option key={d} value={d}>{WEEKDAYS[d]}曜</option>)}
+          </select>
+          <select value={fTeacher} onChange={(e) => setFTeacher(e.target.value)} aria-label="講師で絞り込む" className={selCls}>
+            <option value="">講師：すべて</option>
+            {teacherNames.map((t) => <option key={t} value={t}>{zen(t)}</option>)}
+            <option value="__none">講師なし</option>
+          </select>
+        </div>
+        <div className="flex h-6 items-center justify-between text-xs text-neutral-600">
+          <span data-testid="lesson-count" className="tabular-nums">{shownList.length}件／全{baseList.length}件</span>
+          {filtering && <button type="button" onClick={clearFilters} className="h-6 px-2 text-accent underline">クリア</button>}
+        </div>
+      </div>
+
       <ul className="divide-y divide-neutral-200 border-y border-neutral-200" aria-label="定期レッスン一覧">
         {shownList.map((l) => (
           <li key={l.id} data-ended={isEnded(l) || undefined} className={isEnded(l) ? "opacity-55" : ""}>
             <button type="button" onClick={() => setEditing(formOf(l))} className="grid w-full gap-x-3 gap-y-0.5 py-3 text-left md:grid-cols-[11rem_9rem_1fr_14rem] md:items-center">
               <span className="flex items-center gap-2 text-sm font-semibold">
-                {l.student_name}
+                {zen(l.student_name)}
                 {l.ends_on && <Badge>終了 {l.ends_on.slice(5).replace("-", "/")}</Badge>}
                 {!l.ends_on && l.auto_extend && <Badge>無期限</Badge>}
                 {unset(l) && <Badge tone="red">未設定</Badge>}
               </span>
               <span className="text-xs text-neutral-600 tabular-nums">毎週{WEEKDAYS[l.weekday]}曜　{fmtMin(min(l.start_time))}〜{fmtMin(min(l.end_time))}</span>
-              <span className="text-xs text-neutral-600">{room(l.room_id)}　{l.teacher ? `${l.teacher}先生` : "講師なし"}{l.course ? `　${l.course}` : ""}</span>
+              <span className="text-xs text-neutral-600">{room(l.room_id)}　{l.teacher ? `${zen(l.teacher)}先生` : "講師なし"}{l.course ? `　${zen(l.course)}` : ""}</span>
               <span className="text-xs text-neutral-600 tabular-nums">
                 {l.plan_count ? `月${l.plan_count}回` : "プランなし"}　{l.monthly_fee != null ? `月謝 ${yen(l.monthly_fee)}` : ""}
                 {l.venue_fee != null ? `　会場費 ${yen(l.venue_fee)}${l.venue_rate != null ? `（${l.venue_rate}%）` : ""}` : ""}
@@ -122,7 +161,7 @@ export default function LessonsTab({ rooms, skipped, attention, onChanged, onVen
             </button>
           </li>
         ))}
-        {!shownList.length && !error && <li className="py-8 text-center text-sm text-neutral-500">{list.length ? "継続中の定期レッスンはありません" : "定期レッスンはまだありません"}</li>}
+        {!shownList.length && !error && <li className="py-8 text-center text-sm text-neutral-500">{filtering && baseList.length ? "該当する定期レッスンがありません" : list.length ? "継続中の定期レッスンはありません" : "定期レッスンはまだありません"}</li>}
       </ul>
       {endedCount > 0 && (
         <Button className="h-10" aria-pressed={showEnded} onClick={() => setShowEnded((v) => !v)} data-testid="toggle-ended">

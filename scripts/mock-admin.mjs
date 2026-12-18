@@ -81,6 +81,8 @@ export const LESSONS = [
   L(3, { student_name: "鈴木 次郎", teacher: "三吉", course: "ギター", room_id: 4, weekday: 3, start_time: "17:00:00", end_time: "18:00:00",
     plan_count: 2, monthly_fee: 8000, venue_rate: 25, venue_fee: 2000, parking: 1 }),
   // 終了済み（終了日が過ぎた）定期：一覧では初期状態で隠れる。月末の確定・会場費の請求では、過去分を今までどおり扱う
+  // 半角カナの名前（検索の確認用）：講師なし・曜日は火
+  L(6, { student_name: "ﾔﾏﾀﾞ ｼﾞｭﾆｱ", school: "ｱｲｳ音楽院", course: "ﾋﾟｱﾉ", room_id: 4, weekday: 2, start_time: "16:00:00", end_time: "17:00:00" }),
   L(5, { student_name: "終了 花子", teacher: "高山", course: "ピアノ", room_id: 4, weekday: 2, start_time: "18:00:00", end_time: "19:00:00", plan_count: 4, monthly_fee: 10000, venue_rate: 20, venue_fee: 2000, starts_on: "2026-04-07", ends_on: "2026-10-31", hold_until: "2026-10-31", auto_extend: false }),
 ];
 /** create_lesson のモック：1回目と3〜4回目は仮押さえできる、2回目は重複、3回目は定休日。駐車場 6台以上は「上限超え」 */
